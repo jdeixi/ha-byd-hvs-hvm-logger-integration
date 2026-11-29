@@ -2,13 +2,14 @@
 
 Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https://github.com/jdeixi/ha-byd-hvs-hvm-logger)**
 (Akku-Zellen-Karte für die BYD Battery-Box Premium HVS/HVM über die Integration
-[byd_hvs](https://github.com/bbr111/byd_hvs)). Die Karten laufen auch ohne sie – mit ihr kommen drei Dinge dazu:
+[byd_hvs](https://github.com/bbr111/byd_hvs)). Die Karten laufen auch ohne sie – mit ihr kommen diese Dinge dazu:
 
 | Funktion | was sie tut |
 |---|---|
 | **Abfrageintervall** | stößt byd_hvs im gewählten Abstand an (10–600 s) – über die Aktion „Entität aktualisieren“, **ohne die Einstellungen von byd_hvs zu ändern**. Einstellbar in der Karte („⏱ Abfrage“), über die Zahl-Entität „Abfrageintervall“ oder in den Optionen. 0 = aus, dann gilt das Intervall von byd_hvs. |
 | **Tagesarchiv** für „Tag abspielen“ | liefert die Tage aus `/config/byd_hvs_logger/archiv/` an die Karte – **nur mit Anmeldung** |
 | **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; Adresse aus byd_hvs) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
+| **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv (Archiv-Skript ab 1.2.0), **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. |
 
 Das Tagesarchiv schreibt das Skript `archiv/akku_archiv.py` des Kartenpakets. Früher lagen die Dateien unter
 `/config/www` – dort ist alles **ohne Anmeldung** abrufbar. Diese Integration ersetzt das.
@@ -46,6 +47,23 @@ Voraussetzung: Home Assistant 2024.11 oder neuer. Nichts wird nach außen geschi
   `letzter_lauf` …) plus `quelle` und `liest_gerade`. Die Zusammenfassung wird stündlich und nach jedem Lesen neu
   berechnet.
 
+## Frühwarnung (ab 0.3.0)
+
+- **„Schwächstes Modul“** (mV): tiefste Zelle des Moduls minus Median seines Turms beim tiefsten Ladestand des Tages,
+  Median der letzten 7 Tage, an denen der Ladestand bis 10 % fiel – so bleibt der Wert über die Jahreszeiten
+  vergleichbar. Gesunde Module liegen bei −5 bis −20 mV. Attribute: `turm`, `modul`, `letzter_tag`, `letzter_wert_mv`,
+  `vergleich_mv` und `aenderung_mv` (gegenüber den vergleichbaren Tagen 30–60 Tage davor), `module_mv` (alle Module).
+- **„Nutzbare Kapazität“** (kWh): zuletzt gemessene Energie von voll bis leer (sonst von leer bis voll) – leer heißt,
+  die tiefste Zelle erreicht ≈ 2,85 V und das BMS setzt 1 %, voll heißt, die höchste Zelle erreicht ≈ 3,65 V und es
+  setzt 100 %. Attribute: `entnommen_kwh`, `geladen_kwh` (je mit Datum), `kwh_je_100_soc` (Entladeenergie je
+  100 Punkte der SOC-Anzeige, gemessen zwischen 30 und 95 %), `nenn_kwh` und `anteil_nenn_prozent` (aus Akkutyp und Modulzahl von byd_hvs).
+- **„SOC-Sprung unten“** (Prozentpunkte): Beim Erreichen von „leer“ zeigte das BMS zuletzt noch so viel und setzte
+  dann auf 1 % – ein großer Sprung heißt, das BMS rechnet mit mehr Energie, als die schwächste Zelle hergibt.
+  Attribute: `zeit`, `soc_vorher`, `ziel`, `umin_mv`, `mittel_letzte_5`, `oben_punkte`.
+
+Die ersten beiden liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (das Archiv-Skript schreibt sie
+nachts; ältere Tage rechnet es nach), den dritten aus der Zusammenfassung des BMS-Logs.
+
 ## Technisches
 
 - Zugriff: `GET /api/byd_hvs_logger/archiv/<index|JJJJMMTT>.json` und `GET /api/byd_hvs_logger/bmslog`, beide mit
@@ -77,6 +95,12 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   the integration's own polling pauses meanwhile. Option "Read BMS log by": "Integration" or "Script" (keeps triggering
   `shell_command.byd_bmslog_lesen` of the bmslog package part). Without a setting it stays with the script as long as
   that action exists. The script's database `/config/byd_bmslog.db` is reused.
+- **Early warning** (from 0.3.0): three sensors – **"Weakest module"** (mV: lowest cell of the module vs its tower's
+  median at the lowest SOC of the day, median of the last 7 days on which the SOC fell to 10 %; healthy modules −5 to
+  −20 mV), **"Usable capacity"** (kWh: latest measured energy from full to empty – the lowest cell at ≈ 2.85 V, the
+  highest at ≈ 3.65 V – with the share of the nominal capacity) from the daily archive (archive script 1.2.0 or later),
+  and **"SOC jump at empty"** (percentage points the BMS was off when the battery became empty) from the BMS log. The
+  blueprint `byd_akku_fruehwarnung.yaml` of the card package uses them.
 - **Daily archive** for "Play back a day" and the **BMS event log**: served from `/config/byd_hvs_logger/` **only to
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`
   any more, where it would be public.

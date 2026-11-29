@@ -1,6 +1,6 @@
 """BYD HVS/HVM Logger – Begleit-Integration zu den Karten des Pakets „HA BYD HVS/HVM Logger“.
 
-Sie macht drei Dinge, die eine Karte allein nicht sauber kann:
+Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
 
 1. **Abfrageintervall:** Stößt die Integration byd_hvs in einem einstellbaren Abstand an (Aktion
    ``homeassistant.update_entity`` auf eine ihrer Entitäten – byd_hvs aktualisiert dann alle Werte). Die Einstellungen
@@ -12,6 +12,8 @@ Sie macht drei Dinge, die eine Karte allein nicht sauber kann:
    Akku (ab 0.2.0; Adresse aus byd_hvs, Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py) oder stößt wie bisher
    die Aktion ``shell_command.byd_bmslog_lesen`` des Paketteils bmslog an (Einstellung „BMS-Log lesen durch“).
    Knopf „BMS-Log jetzt lesen“, Sensoren „nächster Lesevorgang“ und „letzte Kalibrierung“ (wie der Sensor des Pakets).
+4. **Frühwarnung** (ab 0.3.0): Sensoren „Schwächstes Modul“ und „Nutzbare Kapazität“ aus dem Tagesarchiv (index.json,
+   siehe health.py) und „SOC-Sprung unten“ aus dem BMS-Log – für den Blueprint byd_akku_fruehwarnung.yaml des Pakets.
 
 Die Dateien schreiben die Skripte des Kartenpakets (``archiv/akku_archiv.py``, ``bmslog/byd_bmslog.py``). Unter
 ``/config/www`` liegt nichts mehr – dort wäre alles ohne Anmeldung abrufbar.
@@ -39,7 +41,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import bmslog_core, bmslog_reader
+from . import bmslog_core, bmslog_reader, health
 from .const import (ARCHIV_DIR, BMS_DB_NEW, BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_BMS,
                     CONF_BMS_SOURCE, CONF_POLL, DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
 
@@ -61,7 +63,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     bmslog_core.STOP.clear()
     bms = BmsScheduler(hass, entry, data_dir)
     await bms.async_load()
-    entry.runtime_data = Runtime(poller, bms)
+    hl = Health(hass, data_dir)
+    await hl.async_load()
+    entry.runtime_data = Runtime(poller, bms, hl)
     poller.apply(entry.options.get(CONF_POLL, 0))
     bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     entry.async_on_unload(entry.add_update_listener(_options_updated))
@@ -75,6 +79,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Abfrage und Zeitplan beenden."""
     entry.runtime_data.poller.stop()
     entry.runtime_data.bms.shutdown()
+    entry.runtime_data.health.stop()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
@@ -273,6 +278,7 @@ class BmsScheduler(_Listeners):
 class Runtime:
     poller: Poller
     bms: BmsScheduler
+    health: Health
 
 
 class Poller:
@@ -328,6 +334,61 @@ class Poller:
             _LOGGER.debug("byd_hvs nicht gefunden – nichts anzustoßen")
             return
         await self.hass.services.async_call("homeassistant", "update_entity", {"entity_id": target}, blocking=False)
+
+
+class Health(_Listeners):
+    """Frühwarnung aus dem Tagesarchiv: schwächstes Modul und nutzbare Kapazität (index.json, Archiv-Skript ab 1.2.0).
+    Liest die Datei nur neu, wenn sie sich geändert hat (das Skript schreibt sie nachts)."""
+
+    def __init__(self, hass: HomeAssistant, data_dir: Path) -> None:
+        super().__init__()
+        self.hass = hass
+        self.path = str(data_dir / ARCHIV_DIR / "index.json")
+        self.weakest: dict | None = None
+        self.capacity: dict | None = None
+        self._mtime: float | None = None
+        self._unsub = None
+
+    async def async_load(self) -> None:
+        try:
+            await self.async_refresh()
+        except Exception:  # noqa: BLE001 – Frühwarnung ist eine Zugabe; Archiv und BMS-Log laufen auch ohne
+            _LOGGER.warning("Frühwarnung: Tagesarchiv nicht lesbar", exc_info=True)
+        self._unsub = async_track_time_interval(self.hass, self.async_refresh, timedelta(minutes=30))
+
+    def _read(self):
+        try:
+            mtime = os.path.getmtime(self.path)
+        except OSError:
+            return "fehlt"
+        if mtime == self._mtime:
+            return None
+        days = health.load_index(self.path)
+        if days is None:
+            return None
+        try:
+            return mtime, health.weakest_module(days), health.capacity(days)
+        except Exception:  # noqa: BLE001 – ein unerwarteter Index darf die Integration nicht stören
+            _LOGGER.warning("Tagesarchiv %s: Kennzahlen für die Frühwarnung nicht auswertbar", self.path, exc_info=True)
+            return mtime, None, None
+
+    async def async_refresh(self, _now=None) -> None:
+        r = await self.hass.async_add_executor_job(self._read)
+        if r is None:
+            return
+        if r == "fehlt":
+            if self._mtime is None and self.weakest is None and self.capacity is None:
+                return
+            self._mtime, self.weakest, self.capacity = None, None, None
+        else:
+            self._mtime, self.weakest, self.capacity = r
+        self._notify()
+
+    @callback
+    def stop(self) -> None:
+        if self._unsub:
+            self._unsub()
+            self._unsub = None
 
 
 class _FileView(HomeAssistantView):

@@ -69,6 +69,15 @@
       },
       "letzte_kalibrierung": {
         "name": "BMS last calibration"
+      },
+      "schwaechstes_modul": {
+        "name": "Weakest module"
+      },
+      "nutzbare_kapazitaet": {
+        "name": "Usable capacity"
+      },
+      "soc_sprung_unten": {
+        "name": "SOC jump at empty"
       }
     },
     "button": {

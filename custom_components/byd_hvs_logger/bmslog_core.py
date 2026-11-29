@@ -402,6 +402,31 @@ def cmd_read(args, db, tz):
     return total
 
 
+def soc_ends(db):
+    """Sprünge des Ladestands an den Enden („Start end SOC calibration“, Code 16), zusammengefasst je Ladung/Entladung:
+    oben setzt das BMS auf 100 %, sobald die höchste Zelle ≈ 3,65 V erreicht, unten auf 1 %, sobald die tiefste Zelle
+    ≈ 2,85 V erreicht. Liste (älteste zuerst) [ts_local, "o"|"u", soc vorher, ziel, Zellspannung mV]; ein großer Sprung
+    heißt: das BMS lag mit seinem Ladestand so viele Punkte daneben."""
+    rows = db.execute("SELECT ts_local, ts_utc, soc, soc_target, u_max_mv, u_min_mv FROM events WHERE code = 16 "
+                      "AND soc IS NOT NULL AND soc_target IS NOT NULL AND (soc_target >= 96 OR soc_target <= 5) "
+                      "ORDER BY ts_utc").fetchall()
+    out, last = [], None
+    for ts, utc, soc, ziel, umax, umin in rows:
+        kind = "o" if ziel >= 96 else "u"
+        t = datetime.strptime(utc, "%Y-%m-%d %H:%M:%S")
+        if last and last[0] == kind and (t - last[1]).total_seconds() <= 3600:  # gleiche Ladung bzw. Entladung
+            e = out[-1]
+            vals = [v for v in (e[4], umax if kind == "o" else umin) if v]
+            if kind == "o":
+                e[2], e[3], e[4] = min(e[2], soc), max(e[3], ziel), max(vals) if vals else None
+            else:
+                e[2], e[3], e[4] = max(e[2], soc), min(e[3], ziel), min(vals) if vals else None
+        else:
+            out.append([ts, kind, soc, ziel, umax if kind == "o" else umin])
+        last = (kind, t)
+    return out
+
+
 def summary(db, tz):
     one = lambda q, *p: db.execute(q, p).fetchone()  # noqa: E731
     n, t0, t1 = one("SELECT COUNT(*), MIN(ts_local), MAX(ts_local) FROM events")
@@ -421,10 +446,23 @@ def summary(db, tz):
         "kalibrierungen_30_tage": one("SELECT COUNT(*) FROM events WHERE code = 9 AND ts_utc >= ?", since(30))[0],
         "ereignisse_24h": one("SELECT COUNT(*) FROM events WHERE ts_utc >= ?", since(1))[0],
         "letzter_fehler": f"{faults[0]} {faults[1]}" if faults else None,
+        **_jumps(soc_ends(db)),
         "akku_uhr_versatz_s": int(off[0]) if (off := one("SELECT value FROM meta WHERE key = 'clock_offset_s'")) else None,
         "letzter_lauf": lauf[0] if (lauf := one("SELECT value FROM meta WHERE key = 'letzter_lauf'")) else None,
         "zeitzone": str(tz),
     }
+
+
+def _jumps(ends):
+    """Letzter Sprung unten/oben (Punkte, zum Sensor) und Ø der letzten fünf unten."""
+    def last(kind, mv):
+        e = next((x for x in reversed(ends) if x[1] == kind), None)
+        if not e:
+            return None
+        return {"zeit": e[0], "soc": e[2], "ziel": e[3], "punkte": (e[2] - e[3]) if kind == "u" else (e[3] - e[2]), mv: e[4]}
+    low = [x[2] - x[3] for x in ends if x[1] == "u"][-5:]
+    return {"sprung_unten": last("u", "umin_mv"), "sprung_oben": last("o", "umax_mv"),
+            "sprung_unten_mittel_5": round(sum(low) / len(low), 1) if low else None}
 
 
 # Kategorien für das Fenster „BMS-Log“ (die Karte filtert danach): Codes, die aus dem ganzen Log mitgehen
@@ -447,6 +485,7 @@ def export_json(db, tz, out, days=90):
         [since, *sorted(EXPORT_ALWAYS), *[f"%{w}%" for w in FAULT_WORDS]]).fetchall()
     data = {"version": 1, "erzeugt": datetime.now(tz).isoformat(timespec="seconds"), "tage": days,
             "zusammenfassung": summary(db, tz), "felder": EXPORT_FIELDS,
+            "enden": soc_ends(db),  # alle Sprünge an den Enden (ganzes Log) – für „Verlauf & Bericht“ der Karte
             "ereignisse": [[*r[:14], (r[14] or "").replace(" ", ""), r[15]] for r in rows]}  # raw ohne Leerzeichen
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     tmp = out + ".tmp"
