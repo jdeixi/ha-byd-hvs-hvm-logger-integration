@@ -8,7 +8,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import BMS_SERVICE
 from .entity import device_info
 
 
@@ -27,5 +26,12 @@ class BmsReadButton(ButtonEntity):
         self._attr_device_info = device_info(entry)
 
     async def async_press(self) -> None:
-        if not await self._entry.runtime_data.bms.async_run():
-            raise HomeAssistantError(f"Aktion {BMS_SERVICE[0]}.{BMS_SERVICE[1]} fehlt – Paketteil bmslog einbauen")
+        bms = self._entry.runtime_data.bms
+        why = bms.cannot_run()
+        if why:
+            raise HomeAssistantError(why)
+        if bms.source == "skript":
+            await bms.async_run()  # stößt nur die Aktion an – kehrt sofort zurück
+            return
+        # selbst lesen dauert Minuten (Pausen für byd_hvs): im Hintergrund, der Knopf kehrt sofort zurück
+        self._entry.async_create_background_task(self.hass, bms.async_run(), "byd_hvs_logger BMS-Log lesen")

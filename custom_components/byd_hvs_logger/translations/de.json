@@ -27,11 +27,13 @@
         "title": "Einstellungen",
         "data": {
           "abfrage_s": "Abfrageintervall (s)",
-          "bmslog_h": "BMS-Log lesen alle (h)"
+          "bmslog_h": "BMS-Log lesen alle (h)",
+          "bmslog_quelle": "BMS-Log lesen durch"
         },
         "data_description": {
           "abfrage_s": "0 = aus (es gilt das Intervall von byd_hvs), sonst 10–600 s.",
-          "bmslog_h": "0 = aus (dann liest die Automation des Paketteils bmslog wie bisher), sonst 2–24 h. Standard 3 h; kürzer als 2 h bringt meist nichts, weil der Akku erst nach ~1,5 h Ruhe wieder bei den neuesten Einträgen beginnt."
+          "bmslog_h": "0 = aus (dann liest die Automation des Paketteils bmslog wie bisher), sonst 2–24 h. Standard 3 h; kürzer als 2 h bringt meist nichts, weil der Akku erst nach ~1,5 h Ruhe wieder bei den neuesten Einträgen beginnt.",
+          "bmslog_quelle": "„Integration“ = diese Integration liest das Log selbst (Adresse aus byd_hvs, Datenbank /config/byd_bmslog.db, falls vorhanden). „Skript“ = stößt wie bisher shell_command.byd_bmslog_lesen des Paketteils bmslog an."
         }
       }
     },
@@ -64,11 +66,22 @@
       },
       "bmslog_zuletzt": {
         "name": "BMS-Log zuletzt angestoßen"
+      },
+      "letzte_kalibrierung": {
+        "name": "BMS letzte Kalibrierung"
       }
     },
     "button": {
       "bmslog_lesen": {
         "name": "BMS-Log jetzt lesen"
+      }
+    }
+  },
+  "selector": {
+    "bmslog_quelle": {
+      "options": {
+        "intern": "Integration (liest selbst)",
+        "skript": "Skript des Paketteils bmslog"
       }
     }
   }

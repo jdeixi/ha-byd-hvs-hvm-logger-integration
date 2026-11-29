@@ -27,11 +27,13 @@
         "title": "Settings",
         "data": {
           "abfrage_s": "Polling interval (s)",
-          "bmslog_h": "Read BMS log every (h)"
+          "bmslog_h": "Read BMS log every (h)",
+          "bmslog_quelle": "Read BMS log by"
         },
         "data_description": {
           "abfrage_s": "0 = off (the byd_hvs interval applies), otherwise 10–600 s.",
-          "bmslog_h": "0 = off (the automation of the bmslog package part reads as before), otherwise 2–24 h. Default 3 h; less than 2 h rarely helps because the battery starts again at the newest entries only after ~1.5 h of rest."
+          "bmslog_h": "0 = off (the automation of the bmslog package part reads as before), otherwise 2–24 h. Default 3 h; less than 2 h rarely helps because the battery starts again at the newest entries only after ~1.5 h of rest.",
+          "bmslog_quelle": "\"Integration\" = this integration reads the log itself (address from byd_hvs, database /config/byd_bmslog.db if it exists). \"Script\" = triggers shell_command.byd_bmslog_lesen of the bmslog package part as before."
         }
       }
     },
@@ -64,11 +66,22 @@
       },
       "bmslog_zuletzt": {
         "name": "BMS log last triggered"
+      },
+      "letzte_kalibrierung": {
+        "name": "BMS last calibration"
       }
     },
     "button": {
       "bmslog_lesen": {
         "name": "Read BMS log now"
+      }
+    }
+  },
+  "selector": {
+    "bmslog_quelle": {
+      "options": {
+        "intern": "Integration (reads itself)",
+        "skript": "Script of the bmslog package part"
       }
     }
   }

@@ -8,15 +8,20 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
+from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
 
-from .const import BMS_CHOICES, BMS_DEFAULT, CONF_BMS, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN
+from .const import BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_BMS, CONF_BMS_SOURCE, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN
 
 
-def _schema(poll: int, bms: int) -> vol.Schema:
-    return vol.Schema({
+def _schema(poll: int, bms: int, source: str | None = None) -> vol.Schema:
+    fields = {
         vol.Required(CONF_POLL, default=poll): vol.All(vol.Coerce(int), vol.Range(min=0, max=POLL_MAX)),
         vol.Required(CONF_BMS, default=bms): vol.All(vol.Coerce(int), vol.In(BMS_CHOICES)),
-    })
+    }
+    if source is not None:  # nur in den Optionen: wer liest das BMS-Log
+        fields[vol.Required(CONF_BMS_SOURCE, default=source)] = SelectSelector(SelectSelectorConfig(
+            options=BMS_SOURCES, translation_key=CONF_BMS_SOURCE, mode=SelectSelectorMode.LIST))
+    return vol.Schema(fields)
 
 
 def _check(value: int) -> dict[str, str]:
@@ -53,4 +58,7 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
             if not errors:
                 return self.async_create_entry(data={**self.config_entry.options, **user_input})
         o = self.config_entry.options
-        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT))), errors=errors)
+        rt = getattr(self.config_entry, "runtime_data", None)
+        src = o.get(CONF_BMS_SOURCE) or (rt.bms.source if rt else "intern")
+        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)), src),
+                                    errors=errors)

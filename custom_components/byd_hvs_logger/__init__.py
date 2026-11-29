@@ -8,9 +8,10 @@ Sie macht drei Dinge, die eine Karte allein nicht sauber kann:
 2. **Tagesarchiv** für „Tag abspielen“: liefert ``/config/byd_hvs_logger/archiv/*.json`` aus – nur mit Anmeldung
    (``/api/byd_hvs_logger/archiv/<datei>``).
 3. **BMS-Ereignislog** für das Fenster „BMS-Log“: liefert ``/config/byd_hvs_logger/bmslog/ereignisse.json`` aus – nur mit
-   Anmeldung (``/api/byd_hvs_logger/bmslog``) – und stößt das Lesen im gewählten Abstand an (Standard alle 3 h; Aktion
-   ``shell_command.byd_bmslog_lesen`` aus dem Paketteil bmslog). Knopf „BMS-Log jetzt lesen“, Sensor „nächster
-   Lesevorgang“.
+   Anmeldung (``/api/byd_hvs_logger/bmslog``) – und liest im gewählten Abstand (Standard alle 3 h) **selbst** aus dem
+   Akku (ab 0.2.0; Adresse aus byd_hvs, Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py) oder stößt wie bisher
+   die Aktion ``shell_command.byd_bmslog_lesen`` des Paketteils bmslog an (Einstellung „BMS-Log lesen durch“).
+   Knopf „BMS-Log jetzt lesen“, Sensoren „nächster Lesevorgang“ und „letzte Kalibrierung“ (wie der Sensor des Pakets).
 
 Die Dateien schreiben die Skripte des Kartenpakets (``archiv/akku_archiv.py``, ``bmslog/byd_bmslog.py``). Unter
 ``/config/www`` liegt nichts mehr – dort wäre alles ohne Anmeldung abrufbar.
@@ -18,9 +19,12 @@ Die Dateien schreiben die Skripte des Kartenpakets (``archiv/akku_archiv.py``, `
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 import logging
+import os
 from pathlib import Path
 import re
 
@@ -28,15 +32,16 @@ from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import Platform
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import (ARCHIV_DIR, BMS_DEFAULT, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_BMS, CONF_POLL, DATA_DIR, DOMAIN,
-                    POLL_MAX, POLL_MIN)
+from . import bmslog_core, bmslog_reader
+from .const import (ARCHIV_DIR, BMS_DB_NEW, BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_BMS,
+                    CONF_BMS_SOURCE, CONF_POLL, DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SENSOR]
@@ -53,12 +58,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(BmsLogView(hass, data_dir))
         hass.data[_VIEWS] = True
     poller = Poller(hass, entry)
-    bms = BmsScheduler(hass, entry)
+    bmslog_core.STOP.clear()
+    bms = BmsScheduler(hass, entry, data_dir)
     await bms.async_load()
     entry.runtime_data = Runtime(poller, bms)
     poller.apply(entry.options.get(CONF_POLL, 0))
     bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     entry.async_on_unload(entry.add_update_listener(_options_updated))
+    # Home Assistant fährt herunter: laufendes Lesen sofort beenden (Wartezeiten bis 150 s)
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop_reading))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -66,7 +74,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Abfrage und Zeitplan beenden."""
     entry.runtime_data.poller.stop()
-    entry.runtime_data.bms.stop()
+    entry.runtime_data.bms.shutdown()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
@@ -74,6 +82,11 @@ async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Optionen geändert (Formular oder Entitäten): neue Abstände ohne Neuladen übernehmen."""
     entry.runtime_data.poller.apply(entry.options.get(CONF_POLL, 0))
     entry.runtime_data.bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
+
+
+@callback
+def _stop_reading(_event) -> None:
+    bmslog_core.STOP.set()
 
 
 def _make_dirs(data_dir: Path) -> None:
@@ -103,23 +116,74 @@ class _Listeners:
 
 
 class BmsScheduler(_Listeners):
-    """Stößt das Lesen des BMS-Ereignislogs im gewählten Abstand an (Aktion aus dem Paketteil bmslog)."""
+    """Liest das BMS-Ereignislog im gewählten Abstand – selbst („intern“) oder über die Aktion des Paketteils („skript“)."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, data_dir: Path) -> None:
         super().__init__()
         self.hass = hass
         self.entry = entry
         self.hours = 0
         self.last: datetime | None = None
+        self.reading = False  # liest gerade (dann pausiert die Abfrage – sonst verbindet sich byd_hvs dazwischen)
+        self.summary: dict | None = None  # Zusammenfassung wie `byd_bmslog.py ha` (Sensor „letzte Kalibrierung“)
+        self.result: str | None = None
+        self.db_path = ""
+        self.json_path = str(data_dir / BMSLOG_FILE)
         self._store: Store = Store(hass, 1, f"{DOMAIN}.bmslog")
         self._unsub = None
+        self._unsub_sum = None
+        self._run_lock = asyncio.Lock()
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
         self.last = dt_util.parse_datetime(data["last"]) if data.get("last") else None
+        old, new = self.hass.config.path(BMS_DB_OLD), self.hass.config.path(BMS_DB_NEW)
+        # bestehende Datenbank des Paket-Skripts weiterverwenden (nicht verschieben)
+        self.db_path = old if await self.hass.async_add_executor_job(os.path.exists, old) else new
+        # Sperrdatei mit der eigenen PID von einem abgebrochenen Lauf (z. B. Neuladen) – sonst wartet das Skript ewig
+        await self.hass.async_add_executor_job(bmslog_reader.clear_own_lock, self.db_path)
+        await self.async_refresh_summary()
+        self._unsub_sum = async_track_time_interval(self.hass, self.async_refresh_summary, timedelta(hours=1))
+
+    @property
+    def source(self) -> str:
+        """„intern“ oder „skript“. Ohne Einstellung: Skript, solange es die Aktion des Paketteils gibt."""
+        src = self.entry.options.get(CONF_BMS_SOURCE)
+        if src in ("intern", "skript"):
+            return src
+        return "skript" if self.hass.services.has_service(*BMS_SERVICE) else "intern"
+
+    def _bmu(self) -> tuple[str | None, int]:
+        """Adresse des Akkus aus der Integration byd_hvs (dieselbe, die sie selbst abfragt)."""
+        for e in self.hass.config_entries.async_entries(BYD_DOMAIN):
+            host = e.data.get("ip_address") or e.data.get("host")
+            if host:
+                return str(host), int(e.data.get("port") or 8080)
+        return None, 8080
+
+    def _units(self) -> list[int]:
+        st = self.hass.states.get("sensor.byd_towers")
+        try:
+            n = int(float(st.state)) if st else 1
+        except ValueError:
+            n = 1
+        return list(range(1, max(1, min(n, 3)) + 1))
+
+    def cannot_run(self) -> str | None:
+        """Grund, warum jetzt nicht gelesen werden kann (für den Knopf), sonst None."""
+        if self.source == "skript":
+            return None if self.hass.services.has_service(*BMS_SERVICE) else (
+                f"Aktion {BMS_SERVICE[0]}.{BMS_SERVICE[1]} fehlt – Paketteil bmslog einbauen oder „BMS-Log lesen durch“ auf Integration stellen")
+        if self.reading or self._run_lock.locked() or bmslog_reader.busy():
+            return "Das BMS-Log wird gerade gelesen."
+        if not self._bmu()[0]:
+            return "Adresse des Akkus unbekannt – ist die Integration byd_hvs eingerichtet?"
+        return None
 
     @property
     def available(self) -> bool:
+        if self.source == "intern":
+            return self._bmu()[0] is not None
         return self.hass.services.has_service(*BMS_SERVICE)
 
     @property
@@ -146,20 +210,62 @@ class BmsScheduler(_Listeners):
             self._unsub()
             self._unsub = None
 
+    @callback
+    def shutdown(self) -> None:
+        """Entladen: Takt beenden und ein laufendes Lesen abbrechen."""
+        self.stop()
+        if self._unsub_sum:
+            self._unsub_sum()
+            self._unsub_sum = None
+        bmslog_core.STOP.set()
+
     async def _check(self, _now) -> None:
         nxt = self.next_run
         if nxt and dt_util.utcnow() >= nxt:
             await self.async_run()
 
+    async def async_refresh_summary(self, _now=None) -> None:
+        """Zusammenfassung aus der Datenbank neu (ohne den Akku anzufragen)."""
+        if self.reading or not self.db_path:
+            return
+        s = await self.hass.async_add_executor_job(bmslog_reader.summary_only, self.db_path, str(self.hass.config.time_zone))
+        if s is not None:
+            self.summary = s
+            self._notify()
+
     async def async_run(self) -> bool:
-        """Jetzt lesen (auch über den Knopf). False, wenn die Aktion des Paketteils bmslog fehlt."""
-        if not self.available:
-            _LOGGER.warning("Aktion %s.%s fehlt – Paketteil bmslog eingebaut?", *BMS_SERVICE)
+        """Jetzt lesen (auch über den Knopf). False, wenn nicht möglich (Aktion fehlt, Akku-Adresse unbekannt, läuft schon)."""
+        if self.source == "skript":
+            if not self.hass.services.has_service(*BMS_SERVICE):
+                _LOGGER.warning("Aktion %s.%s fehlt – Paketteil bmslog eingebaut? (oder „BMS-Log lesen durch“ auf Integration)", *BMS_SERVICE)
+                return False
+            await self.hass.services.async_call(*BMS_SERVICE, {}, blocking=False)
+            self.last = dt_util.utcnow()
+            await self._store.async_save({"last": self.last.isoformat()})
+            self._notify()
+            return True
+        if self._run_lock.locked():
             return False
-        await self.hass.services.async_call(*BMS_SERVICE, {}, blocking=False)
-        self.last = dt_util.utcnow()
-        await self._store.async_save({"last": self.last.isoformat()})
-        self._notify()
+        host, port = self._bmu()
+        if not host:
+            _LOGGER.warning("Adresse des Akkus unbekannt – ist die Integration byd_hvs eingerichtet?")
+            return False
+        async with self._run_lock:
+            self.reading = True
+            self.last = dt_util.utcnow()
+            await self._store.async_save({"last": self.last.isoformat()})
+            self._notify()
+            try:
+                res = await self.hass.async_add_executor_job(partial(
+                    bmslog_reader.read, self.db_path, self.json_path, host, port, self._units(),
+                    str(self.hass.config.time_zone), pages=BMS_PAGES))
+            finally:
+                self.reading = False
+            self.result = res.get("result")
+            if res.get("summary") is not None:
+                self.summary = res["summary"]
+            (_LOGGER.info if res.get("ok") or res.get("skipped") else _LOGGER.warning)("BMS-Log: %s", self.result)
+            self._notify()
         return True
 
 
@@ -214,6 +320,9 @@ class Poller:
         return next((i for i in ids if self.hass.states.get(i) is not None), None)
 
     async def _tick(self, _now) -> None:
+        rt = getattr(self.entry, "runtime_data", None)
+        if rt is not None and rt.bms.reading:
+            return  # BMS-Log wird gerade gelesen: byd_hvs nicht dazwischen verbinden lassen
         target = self._target()
         if not target:
             _LOGGER.debug("byd_hvs nicht gefunden – nichts anzustoßen")
