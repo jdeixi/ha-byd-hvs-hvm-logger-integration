@@ -1,0 +1,18 @@
+{
+  "domain": "byd_hvs_logger",
+  "name": "BYD HVS/HVM Logger",
+  "codeowners": [
+    "@jdeixi"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http"
+  ],
+  "documentation": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

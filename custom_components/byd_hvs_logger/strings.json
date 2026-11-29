@@ -1,0 +1,75 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "BYD HVS/HVM Logger",
+        "description": "Companion integration for the \"HA BYD HVS/HVM Logger\" cards: triggers byd_hvs at the chosen interval and serves the daily archive and the BMS log only to logged-in users.",
+        "data": {
+          "abfrage_s": "Polling interval (s)",
+          "bmslog_h": "Read BMS log every (h)"
+        },
+        "data_description": {
+          "abfrage_s": "0 = off (the byd_hvs interval applies), otherwise 10–600 s. Can also be changed in the card later (\"⏱ Polling\").",
+          "bmslog_h": "0 = off (the automation of the bmslog package part reads as before), otherwise 2–24 h. Default 3 h; less than 2 h rarely helps because the battery starts again at the newest entries only after ~1.5 h of rest."
+        }
+      }
+    },
+    "error": {
+      "too_low": "At least 10 s (or 0 = off)."
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Settings",
+        "data": {
+          "abfrage_s": "Polling interval (s)",
+          "bmslog_h": "Read BMS log every (h)"
+        },
+        "data_description": {
+          "abfrage_s": "0 = off (the byd_hvs interval applies), otherwise 10–600 s.",
+          "bmslog_h": "0 = off (the automation of the bmslog package part reads as before), otherwise 2–24 h. Default 3 h; less than 2 h rarely helps because the battery starts again at the newest entries only after ~1.5 h of rest."
+        }
+      }
+    },
+    "error": {
+      "too_low": "At least 10 s (or 0 = off)."
+    }
+  },
+  "entity": {
+    "number": {
+      "abfrageintervall": {
+        "name": "Polling interval"
+      }
+    },
+    "select": {
+      "bmslog_intervall": {
+        "name": "Read BMS log",
+        "state": {
+          "0": "off",
+          "2": "every 2 h",
+          "3": "every 3 h",
+          "6": "every 6 h",
+          "12": "every 12 h",
+          "24": "every 24 h"
+        }
+      }
+    },
+    "sensor": {
+      "bmslog_naechster": {
+        "name": "BMS log next read"
+      },
+      "bmslog_zuletzt": {
+        "name": "BMS log last triggered"
+      }
+    },
+    "button": {
+      "bmslog_lesen": {
+        "name": "Read BMS log now"
+      }
+    }
+  }
+}
