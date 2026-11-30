@@ -28,12 +28,14 @@
         "data": {
           "abfrage_s": "Abfrageintervall (s)",
           "bmslog_h": "BMS-Log lesen alle (h)",
-          "bmslog_quelle": "BMS-Log lesen durch"
+          "bmslog_quelle": "BMS-Log lesen durch",
+          "archiv_quelle": "Tagesarchiv schreiben durch"
         },
         "data_description": {
           "abfrage_s": "0 = aus (es gilt das Intervall von byd_hvs), sonst 10–600 s.",
           "bmslog_h": "0 = aus (dann liest die Automation des Paketteils bmslog wie bisher), sonst 2–24 h. Standard 3 h; kürzer als 2 h bringt meist nichts, weil der Akku erst nach ~1,5 h Ruhe wieder bei den neuesten Einträgen beginnt.",
-          "bmslog_quelle": "„Integration“ = diese Integration liest das Log selbst (Adresse aus byd_hvs, Datenbank /config/byd_bmslog.db, falls vorhanden). „Skript“ = stößt wie bisher shell_command.byd_bmslog_lesen des Paketteils bmslog an."
+          "bmslog_quelle": "„Integration“ = diese Integration liest das Log selbst (Adresse aus byd_hvs, Datenbank /config/byd_bmslog.db, falls vorhanden). „Skript“ = stößt wie bisher shell_command.byd_bmslog_lesen des Paketteils bmslog an.",
+          "archiv_quelle": "„Integration“ = diese Integration schreibt das Archiv selbst, jede Nacht ab 00:20 (Vortag aus der HA-Datenbank, nur SQLite; nach einem Neustart fehlende Tage der letzten 9 Tage nachholen). „Skript“ = wie bisher schreibt die Automation des Paketteils archiv; der Knopf stößt dann shell_command.akku_archiv an."
         }
       }
     },
@@ -78,11 +80,17 @@
       },
       "soc_sprung_unten": {
         "name": "SOC-Sprung unten"
+      },
+      "tagesarchiv": {
+        "name": "Tagesarchiv"
       }
     },
     "button": {
       "bmslog_lesen": {
         "name": "BMS-Log jetzt lesen"
+      },
+      "archiv_schreiben": {
+        "name": "Tagesarchiv jetzt schreiben"
       }
     }
   },
@@ -91,6 +99,12 @@
       "options": {
         "intern": "Integration (liest selbst)",
         "skript": "Skript des Paketteils bmslog"
+      }
+    },
+    "archiv_quelle": {
+      "options": {
+        "intern": "Integration (schreibt selbst)",
+        "skript": "Skript des Paketteils archiv"
       }
     }
   }

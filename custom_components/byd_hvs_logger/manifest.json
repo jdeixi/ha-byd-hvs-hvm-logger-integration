@@ -1,6 +1,9 @@
 {
   "domain": "byd_hvs_logger",
   "name": "BYD HVS/HVM Logger",
+  "after_dependencies": [
+    "recorder"
+  ],
   "codeowners": [
     "@jdeixi"
   ],
@@ -14,5 +17,5 @@
   "issue_tracker": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

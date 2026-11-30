@@ -28,12 +28,14 @@
         "data": {
           "abfrage_s": "Polling interval (s)",
           "bmslog_h": "Read BMS log every (h)",
-          "bmslog_quelle": "Read BMS log by"
+          "bmslog_quelle": "Read BMS log by",
+          "archiv_quelle": "Write daily archive by"
         },
         "data_description": {
           "abfrage_s": "0 = off (the byd_hvs interval applies), otherwise 10–600 s.",
           "bmslog_h": "0 = off (the automation of the bmslog package part reads as before), otherwise 2–24 h. Default 3 h; less than 2 h rarely helps because the battery starts again at the newest entries only after ~1.5 h of rest.",
-          "bmslog_quelle": "\"Integration\" = this integration reads the log itself (address from byd_hvs, database /config/byd_bmslog.db if it exists). \"Script\" = triggers shell_command.byd_bmslog_lesen of the bmslog package part as before."
+          "bmslog_quelle": "\"Integration\" = this integration reads the log itself (address from byd_hvs, database /config/byd_bmslog.db if it exists). \"Script\" = triggers shell_command.byd_bmslog_lesen of the bmslog package part as before.",
+          "archiv_quelle": "\"Integration\" = this integration writes the archive itself every night from 00:20 (previous day from the HA database, SQLite only; catches up missed days of the last 9 days after a restart). \"Script\" = the automation of the archiv package part writes as before; the button then triggers shell_command.akku_archiv."
         }
       }
     },
@@ -78,11 +80,17 @@
       },
       "soc_sprung_unten": {
         "name": "SOC jump at empty"
+      },
+      "tagesarchiv": {
+        "name": "Daily archive"
       }
     },
     "button": {
       "bmslog_lesen": {
         "name": "Read BMS log now"
+      },
+      "archiv_schreiben": {
+        "name": "Write daily archive now"
       }
     }
   },
@@ -91,6 +99,12 @@
       "options": {
         "intern": "Integration (reads itself)",
         "skript": "Script of the bmslog package part"
+      }
+    },
+    "archiv_quelle": {
+      "options": {
+        "intern": "Integration (writes itself)",
+        "skript": "Script of the archiv package part"
       }
     }
   }

@@ -1,9 +1,9 @@
-"""Sensoren „BMS-Log nächster Lesevorgang“, „BMS-Log zuletzt angestoßen“, „letzte Kalibrierung (BMS)“ und die
-Frühwarnung: „Schwächstes Modul“, „Nutzbare Kapazität“ (Tagesarchiv) und „SOC-Sprung unten“ (BMS-Log)."""
+"""Sensoren „BMS-Log nächster Lesevorgang“, „BMS-Log zuletzt angestoßen“, „letzte Kalibrierung (BMS)“, „Tagesarchiv“
+und die Frühwarnung: „Schwächstes Modul“, „Nutzbare Kapazität“ (Tagesarchiv) und „SOC-Sprung unten“ (BMS-Log)."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import re
 from typing import Any
 
@@ -19,7 +19,7 @@ from .entity import device_info
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     async_add_entities([BmsTimeSensor(entry, "bmslog_naechster"), BmsTimeSensor(entry, "bmslog_zuletzt"), BmsCalibrationSensor(entry),
-                        WeakestModuleSensor(entry), CapacitySensor(entry), SocJumpSensor(entry)])
+                        WeakestModuleSensor(entry), CapacitySensor(entry), SocJumpSensor(entry), ArchivSensor(entry)])
 
 
 class BmsTimeSensor(SensorEntity):
@@ -182,3 +182,41 @@ class SocJumpSensor(SensorEntity):
         j, o = s.get("sprung_unten") or {}, s.get("sprung_oben") or {}
         return {"zeit": j.get("zeit"), "soc_vorher": j.get("soc"), "ziel": j.get("ziel"), "umin_mv": j.get("umin_mv"),
                 "mittel_letzte_5": s.get("sprung_unten_mittel_5"), "oben_punkte": o.get("punkte"), "oben_zeit": o.get("zeit")}
+
+
+class ArchivSensor(SensorEntity):
+    """Neuester Tag im Tagesarchiv – gleich, wer schreibt (Integration oder Skript). Ist das nicht gestern, fehlt etwas.
+    Das Attribut archiv_quelle sagt der Automation des Paketteils archiv, ob die Integration selbst schreibt."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "tagesarchiv"
+    _attr_device_class = SensorDeviceClass.DATE
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:archive-clock-outline"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_tagesarchiv"
+        self._attr_device_info = device_info(entry)
+
+    async def async_added_to_hass(self) -> None:
+        rt = self._entry.runtime_data
+        self.async_on_remove(rt.archiv.add_listener(self.async_write_ha_state))
+        self.async_on_remove(rt.health.add_listener(self.async_write_ha_state))
+
+    @property
+    def native_value(self) -> date | None:
+        day = (self._entry.runtime_data.health.info or {}).get("neuester_tag")
+        try:
+            return date.fromisoformat(day) if day else None
+        except ValueError:
+            return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        rt = self._entry.runtime_data
+        info, a = rt.health.info or {}, rt.archiv
+        mtime = info.get("geaendert")
+        return {"tage": info.get("tage"), "geaendert": dt_util.utc_from_timestamp(mtime).isoformat() if mtime else None,
+                "archiv_quelle": a.source, "letzter_lauf": a.last.isoformat() if a.last else None,
+                "letzter_lauf_ok": a.ok, "ergebnis": a.result, "schreibt_gerade": a.writing}

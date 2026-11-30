@@ -6,7 +6,11 @@ Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
    ``homeassistant.update_entity`` auf eine ihrer Entitäten – byd_hvs aktualisiert dann alle Werte). Die Einstellungen
    von byd_hvs bleiben dabei unverändert. 0 = aus, dann gilt das Intervall von byd_hvs.
 2. **Tagesarchiv** für „Tag abspielen“: liefert ``/config/byd_hvs_logger/archiv/*.json`` aus – nur mit Anmeldung
-   (``/api/byd_hvs_logger/archiv/<datei>``).
+   (``/api/byd_hvs_logger/archiv/<datei>``) – und schreibt es ab 0.4.0 jede Nacht ab 00:20 **selbst** aus der
+   HA-Datenbank (Logik aus dem Paket-Skript, siehe archiv_core.py) oder überlässt es wie bisher der Automation des
+   Paketteils archiv (Einstellung „Tagesarchiv schreiben durch“). Knopf „Tagesarchiv jetzt schreiben“, Sensor
+   „Tagesarchiv“ (neuester Tag, Attribut ``archiv_quelle`` – daran erkennt die Automation des Paketteils, dass sie
+   nichts tun muss).
 3. **BMS-Ereignislog** für das Fenster „BMS-Log“: liefert ``/config/byd_hvs_logger/bmslog/ereignisse.json`` aus – nur mit
    Anmeldung (``/api/byd_hvs_logger/bmslog``) – und liest im gewählten Abstand (Standard alle 3 h) **selbst** aus dem
    Akku (ab 0.2.0; Adresse aus byd_hvs, Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py) oder stößt wie bisher
@@ -15,8 +19,8 @@ Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
 4. **Frühwarnung** (ab 0.3.0): Sensoren „Schwächstes Modul“ und „Nutzbare Kapazität“ aus dem Tagesarchiv (index.json,
    siehe health.py) und „SOC-Sprung unten“ aus dem BMS-Log – für den Blueprint byd_akku_fruehwarnung.yaml des Pakets.
 
-Die Dateien schreiben die Skripte des Kartenpakets (``archiv/akku_archiv.py``, ``bmslog/byd_bmslog.py``). Unter
-``/config/www`` liegt nichts mehr – dort wäre alles ohne Anmeldung abrufbar.
+Die Dateien schreibt die Integration selbst oder wie bisher die Skripte des Kartenpakets (``archiv/akku_archiv.py``,
+``bmslog/byd_bmslog.py``). Unter ``/config/www`` liegt nichts mehr – dort wäre alles ohne Anmeldung abrufbar.
 """
 
 from __future__ import annotations
@@ -36,13 +40,15 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import bmslog_core, bmslog_reader, health
-from .const import (ARCHIV_DIR, BMS_DB_NEW, BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_BMS,
+from . import archiv_core, archiv_reader, bmslog_core, bmslog_reader, health
+from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES, BMS_DB_NEW,
+                    BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
                     CONF_BMS_SOURCE, CONF_POLL, DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,15 +67,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[_VIEWS] = True
     poller = Poller(hass, entry)
     bmslog_core.STOP.clear()
+    archiv_core.STOP.clear()
     bms = BmsScheduler(hass, entry, data_dir)
     await bms.async_load()
     hl = Health(hass, data_dir)
     await hl.async_load()
-    entry.runtime_data = Runtime(poller, bms, hl)
+    archiv = ArchivScheduler(hass, entry, data_dir, hl)
+    await archiv.async_load()
+    entry.runtime_data = Runtime(poller, bms, hl, archiv)
     poller.apply(entry.options.get(CONF_POLL, 0))
     bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     entry.async_on_unload(entry.add_update_listener(_options_updated))
-    # Home Assistant fährt herunter: laufendes Lesen sofort beenden (Wartezeiten bis 150 s)
+    # Home Assistant fährt herunter: laufendes Lesen sofort beenden (Wartezeiten bis 150 s; Archiv: Warten auf die Datenbank)
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop_reading))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
@@ -80,6 +89,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data.poller.stop()
     entry.runtime_data.bms.shutdown()
     entry.runtime_data.health.stop()
+    entry.runtime_data.archiv.shutdown()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
@@ -87,11 +97,13 @@ async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Optionen geändert (Formular oder Entitäten): neue Abstände ohne Neuladen übernehmen."""
     entry.runtime_data.poller.apply(entry.options.get(CONF_POLL, 0))
     entry.runtime_data.bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
+    entry.runtime_data.archiv.changed()  # „Tagesarchiv schreiben durch“ geändert → Attribut archiv_quelle neu
 
 
 @callback
 def _stop_reading(_event) -> None:
     bmslog_core.STOP.set()
+    archiv_core.STOP.set()
 
 
 def _make_dirs(data_dir: Path) -> None:
@@ -274,11 +286,158 @@ class BmsScheduler(_Listeners):
         return True
 
 
+class ArchivScheduler(_Listeners):
+    """Schreibt das Tagesarchiv selbst („intern“, täglich ab 00:20) oder überlässt es der Automation des Paketteils
+    archiv („skript“ – dann stößt nur der Knopf deren Aktion an). Prüft alle 5 min, ob ein Lauf fällig ist: Das holt
+    nach einem Neustart auch verpasste Nächte nach (wie die Automation „nach dem Start“)."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, data_dir: Path, hl: Health) -> None:
+        super().__init__()
+        self.hass = hass
+        self.entry = entry
+        self.health = hl
+        self.out_dir = str(data_dir / ARCHIV_DIR)
+        self.last: datetime | None = None  # letzter Lauf (selbst oder über den Knopf)
+        self.ok: bool | None = None
+        self.result: str | None = None
+        self.writing = False
+        self._published: str | None = None  # zuletzt im Sensor gemeldete Quelle (Attribut archiv_quelle)
+        self._store: Store = Store(hass, 1, f"{DOMAIN}.archiv")
+        self._unsub = None
+        self._run_lock = asyncio.Lock()
+
+    async def async_load(self) -> None:
+        data = await self._store.async_load() or {}
+        self.last = dt_util.parse_datetime(data["last"]) if data.get("last") else None
+        self.ok, self.result = data.get("ok"), data.get("result")
+        self._unsub = async_track_time_interval(self.hass, self._check, timedelta(minutes=5))
+
+    @property
+    def source(self) -> str:
+        """„intern“ oder „skript“. Ohne Einstellung: Skript, solange es die Aktion des Paketteils gibt."""
+        src = self.entry.options.get(CONF_ARCHIV_SOURCE)
+        if src in ARCHIV_SOURCES:
+            return src
+        return "skript" if self.hass.services.has_service(*ARCHIV_SERVICE) else "intern"
+
+    @callback
+    def changed(self) -> None:
+        self._notify()
+
+    def _db_path(self) -> tuple[str | None, str | None]:
+        """Datei der HA-Datenbank (aus dem Recorder) – oder der Grund, warum es nicht geht (nur SQLite)."""
+        url = None
+        if "recorder" in self.hass.config.components:
+            try:
+                from homeassistant.components.recorder import get_instance  # noqa: PLC0415 – nur wenn der Recorder läuft
+
+                url = getattr(get_instance(self.hass), "db_url", None)
+            except Exception:  # noqa: BLE001 – dann die Standard-Datei
+                url = None
+        if not url:
+            return self.hass.config.path("home-assistant_v2.db"), None
+        if url.startswith("sqlite:///"):
+            path = url[len("sqlite:///"):].split("?", 1)[0]
+            if path and path != ":memory:":
+                return (path if os.path.isabs(path) else self.hass.config.path(path)), None
+        # nur das Schema nennen – die Adresse kann Zugangsdaten enthalten
+        return None, f"nur mit der Standard-Datenbank SQLite möglich (der Recorder nutzt {url.split(':', 1)[0]})"
+
+    def cannot_run(self) -> str | None:
+        """Grund, warum jetzt nicht geschrieben werden kann (für den Knopf), sonst None."""
+        if self.source == "skript":
+            return None if self.hass.services.has_service(*ARCHIV_SERVICE) else (
+                f"Aktion {ARCHIV_SERVICE[0]}.{ARCHIV_SERVICE[1]} fehlt – Paketteil archiv einbauen oder „Tagesarchiv schreiben durch“ auf Integration stellen")
+        if self.writing or self._run_lock.locked() or archiv_reader.busy():
+            return "Das Tagesarchiv wird gerade geschrieben."
+        return self._db_path()[1]
+
+    @callback
+    def shutdown(self) -> None:
+        """Entladen: Takt beenden, Warten auf die Datenbank abbrechen."""
+        if self._unsub:
+            self._unsub()
+            self._unsub = None
+        archiv_core.STOP.set()
+
+    async def _check(self, _now) -> None:
+        src = self.source
+        if src != self._published:
+            # Vorgabe hängt davon ab, ob es die Aktion des Paketteils gibt (z. B. erst nach dem Start da oder entfernt):
+            # Sensor neu schreiben, sonst richtet sich dessen Automation nach einem veralteten archiv_quelle
+            self._published = src
+            self._notify()
+        if self._run_lock.locked():
+            return
+        if src == "skript" and self.hass.services.has_service(*ARCHIV_SERVICE):
+            return  # die Automation des Paketteils schreibt
+        # „skript“ eingestellt, aber die Aktion fehlt: trotzdem „laufen“ – das meldet den Fehler, statt still nichts zu tun
+        last = dt_util.as_local(self.last) if self.last else None
+        if archiv_reader.due(dt_util.now(), last, self.ok, ARCHIV_AT):
+            await self.async_run()
+
+    async def async_run(self) -> bool:
+        """Jetzt schreiben (Zeitplan oder Knopf). False, wenn schon ein Lauf läuft."""
+        if self._run_lock.locked():
+            return False
+        async with self._run_lock:
+            self.writing = True
+            self._notify()
+            try:
+                ok, result = await (self._run_script() if self.source == "skript" else self._run_intern())
+            finally:
+                self.writing = False
+            self.last, self.ok, self.result = dt_util.utcnow(), ok, result
+            await self._store.async_save({"last": self.last.isoformat(), "ok": ok, "result": result})
+            (_LOGGER.info if ok else _LOGGER.warning)("Tagesarchiv: %s", result)
+            await self._report(ok, result)
+            await self.health.async_refresh()  # Frühwarnung gleich mit den neuen Kennzahlen
+            self._notify()
+        return True
+
+    async def _run_intern(self) -> tuple[bool, str]:
+        path, why = self._db_path()
+        if why:
+            return False, f"Fehler: {why}"
+        res = await self.hass.async_add_executor_job(
+            archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP)
+        return res["ok"], res["result"]
+
+    async def _run_script(self) -> tuple[bool, str]:
+        if not self.hass.services.has_service(*ARCHIV_SERVICE):
+            return False, (f"Fehler: Aktion {ARCHIV_SERVICE[0]}.{ARCHIV_SERVICE[1]} fehlt – Paketteil archiv einbauen oder "
+                           "„Tagesarchiv schreiben durch“ auf Integration stellen")
+        try:
+            resp = await self.hass.services.async_call(*ARCHIV_SERVICE, {}, blocking=True, return_response=True)
+        except HomeAssistantError as err:  # z. B. Zeitüberschreitung (shell_command: 60 s)
+            return False, f"Fehler: {err}"
+        except Exception as err:  # noqa: BLE001 – der Knopf läuft im Hintergrund, nie mit einer Ausnahme heraus
+            _LOGGER.exception("Tagesarchiv über %s.%s", *ARCHIV_SERVICE)
+            return False, f"Fehler: {type(err).__name__}: {err}"
+        resp = resp or {}
+        rc, out, err = resp.get("returncode"), str(resp.get("stdout") or "").strip(), str(resp.get("stderr") or "").strip()
+        return (True, out or "ok") if rc == 0 else (False, f"Fehler: {err or out or f'Rückgabewert {rc}'}")
+
+    async def _report(self, ok: bool, result: str) -> None:
+        """Fehler als Meldung in der Seitenleiste (wie die Automation des Paketteils), bei Erfolg wieder weg."""
+        de = str(self.hass.config.language or "").startswith("de")
+        try:
+            if ok:
+                await self.hass.services.async_call("persistent_notification", "dismiss", {"notification_id": ARCHIV_NOTIFY_ID})
+            else:
+                await self.hass.services.async_call("persistent_notification", "create", {
+                    "notification_id": ARCHIV_NOTIFY_ID, "message": result[:400],
+                    "title": "Akku-Tagesarchiv fehlgeschlagen" if de else "Battery daily archive failed"})
+        except Exception:  # noqa: BLE001 – die Meldung ist eine Zugabe
+            _LOGGER.debug("Meldung zum Tagesarchiv nicht möglich", exc_info=True)
+
+
 @dataclass
 class Runtime:
     poller: Poller
     bms: BmsScheduler
     health: Health
+    archiv: ArchivScheduler
 
 
 class Poller:
@@ -337,8 +496,8 @@ class Poller:
 
 
 class Health(_Listeners):
-    """Frühwarnung aus dem Tagesarchiv: schwächstes Modul und nutzbare Kapazität (index.json, Archiv-Skript ab 1.2.0).
-    Liest die Datei nur neu, wenn sie sich geändert hat (das Skript schreibt sie nachts)."""
+    """Frühwarnung aus dem Tagesarchiv: schwächstes Modul und nutzbare Kapazität (index.json, Archiv ab 1.2.0), dazu
+    der Stand des Archivs. Liest die Datei nur neu, wenn sie sich geändert hat (sie wird nachts geschrieben)."""
 
     def __init__(self, hass: HomeAssistant, data_dir: Path) -> None:
         super().__init__()
@@ -346,6 +505,7 @@ class Health(_Listeners):
         self.path = str(data_dir / ARCHIV_DIR / "index.json")
         self.weakest: dict | None = None
         self.capacity: dict | None = None
+        self.info: dict | None = None  # Stand des Archivs: tage, neuester_tag, geaendert (Sensor „Tagesarchiv“)
         self._mtime: float | None = None
         self._unsub = None
 
@@ -366,22 +526,23 @@ class Health(_Listeners):
         days = health.load_index(self.path)
         if days is None:
             return None
+        info = {"tage": len(days), "neuester_tag": days[-1]["day"] if days else None, "geaendert": mtime}
         try:
-            return mtime, health.weakest_module(days), health.capacity(days)
+            return mtime, health.weakest_module(days), health.capacity(days), info
         except Exception:  # noqa: BLE001 – ein unerwarteter Index darf die Integration nicht stören
             _LOGGER.warning("Tagesarchiv %s: Kennzahlen für die Frühwarnung nicht auswertbar", self.path, exc_info=True)
-            return mtime, None, None
+            return mtime, None, None, info
 
     async def async_refresh(self, _now=None) -> None:
         r = await self.hass.async_add_executor_job(self._read)
         if r is None:
             return
         if r == "fehlt":
-            if self._mtime is None and self.weakest is None and self.capacity is None:
+            if self._mtime is None and self.weakest is None and self.capacity is None and self.info is None:
                 return
-            self._mtime, self.weakest, self.capacity = None, None, None
+            self._mtime, self.weakest, self.capacity, self.info = None, None, None, None
         else:
-            self._mtime, self.weakest, self.capacity = r
+            self._mtime, self.weakest, self.capacity, self.info = r
         self._notify()
 
     @callback

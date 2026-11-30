@@ -10,10 +10,11 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import callback
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
 
-from .const import BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_BMS, CONF_BMS_SOURCE, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN
+from .const import (ARCHIV_SOURCES, BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_ARCHIV_SOURCE, CONF_BMS, CONF_BMS_SOURCE,
+                    CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN)
 
 
-def _schema(poll: int, bms: int, source: str | None = None) -> vol.Schema:
+def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None = None) -> vol.Schema:
     fields = {
         vol.Required(CONF_POLL, default=poll): vol.All(vol.Coerce(int), vol.Range(min=0, max=POLL_MAX)),
         vol.Required(CONF_BMS, default=bms): vol.All(vol.Coerce(int), vol.In(BMS_CHOICES)),
@@ -21,6 +22,9 @@ def _schema(poll: int, bms: int, source: str | None = None) -> vol.Schema:
     if source is not None:  # nur in den Optionen: wer liest das BMS-Log
         fields[vol.Required(CONF_BMS_SOURCE, default=source)] = SelectSelector(SelectSelectorConfig(
             options=BMS_SOURCES, translation_key=CONF_BMS_SOURCE, mode=SelectSelectorMode.LIST))
+    if archiv is not None:  # nur in den Optionen: wer schreibt das Tagesarchiv
+        fields[vol.Required(CONF_ARCHIV_SOURCE, default=archiv)] = SelectSelector(SelectSelectorConfig(
+            options=ARCHIV_SOURCES, translation_key=CONF_ARCHIV_SOURCE, mode=SelectSelectorMode.LIST))
     return vol.Schema(fields)
 
 
@@ -49,7 +53,7 @@ class BydHvsLoggerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class BydHvsLoggerOptionsFlow(OptionsFlow):
-    """Abfrageintervall ändern (auch über die Karte bzw. die Zahl-Entität möglich)."""
+    """Abfrageintervall, BMS-Log und Tagesarchiv einstellen (Abfrageintervall auch über die Karte bzw. die Zahl-Entität)."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -60,5 +64,6 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
         o = self.config_entry.options
         rt = getattr(self.config_entry, "runtime_data", None)
         src = o.get(CONF_BMS_SOURCE) or (rt.bms.source if rt else "intern")
-        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)), src),
+        arc = o.get(CONF_ARCHIV_SOURCE) or (rt.archiv.source if rt else "intern")
+        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)), src, arc),
                                     errors=errors)

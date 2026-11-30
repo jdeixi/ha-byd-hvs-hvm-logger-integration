@@ -4,7 +4,7 @@ DOMAIN = "byd_hvs_logger"
 
 # Datenordner unter /config – bewusst NICHT /config/www (dort wäre alles ohne Anmeldung abrufbar)
 DATA_DIR = "byd_hvs_logger"
-ARCHIV_DIR = "archiv"  # Tagesarchiv für „Tag abspielen“: index.json + JJJJMMTT.json (archiv/akku_archiv.py des Kartenpakets)
+ARCHIV_DIR = "archiv"  # Tagesarchiv für „Tag abspielen“: index.json + JJJJMMTT.json (Integration oder archiv/akku_archiv.py)
 BMSLOG_FILE = "bmslog/ereignisse.json"  # Ereignisliste für das Fenster „BMS-Log“ (bmslog/byd_bmslog.py --json-out)
 
 # Abfrageintervall: 0 = aus (es gilt das Intervall von byd_hvs), sonst 10–600 s
@@ -27,3 +27,13 @@ BMS_SOURCES = ["intern", "skript"]
 BMS_DB_OLD = "byd_bmslog.db"  # so legt es das Paket-Skript unter /config an – wird weiterverwendet, nicht verschoben
 BMS_DB_NEW = "byd_hvs_logger/bmslog/byd_bmslog.db"
 BMS_PAGES = 25  # je Lauf höchstens so viele Seiten (à 20 Einträge) – wie im Paket
+
+# Tagesarchiv schreiben (ab 0.4.0): „intern“ = die Integration selbst (archiv_core.py, erzeugt aus dem Paket-Skript),
+# „skript“ = wie bisher die Automation des Paketteils archiv (shell_command.akku_archiv); der Knopf stößt dann diese Aktion an.
+# Fehlt die Einstellung: gibt es die Aktion des Paketteils, bleibt es beim Skript.
+CONF_ARCHIV_SOURCE = "archiv_quelle"
+ARCHIV_SOURCES = ["intern", "skript"]
+ARCHIV_SERVICE = ("shell_command", "akku_archiv")  # aus archiv/akku_archiv_paket.yaml des Kartenpakets
+ARCHIV_AT = (0, 20)  # täglich ab 00:20 Ortszeit den Vortag – wie die Automation des Paketteils
+ARCHIV_CATCHUP = 9  # fehlende Tage der letzten 9 Tage nachholen (wie `--catchup 9`)
+ARCHIV_NOTIFY_ID = "akku_tagesarchiv"  # dieselbe Meldung wie bei der Automation des Paketteils
