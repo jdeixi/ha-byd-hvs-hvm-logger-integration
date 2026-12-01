@@ -10,7 +10,8 @@ Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
    HA-Datenbank (Logik aus dem Paket-Skript, siehe archiv_core.py) oder überlässt es wie bisher der Automation des
    Paketteils archiv (Einstellung „Tagesarchiv schreiben durch“). Knopf „Tagesarchiv jetzt schreiben“, Sensor
    „Tagesarchiv“ (neuester Tag, Attribut ``archiv_quelle`` – daran erkennt die Automation des Paketteils, dass sie
-   nichts tun muss).
+   nichts tun muss). Ab 0.5.0 auf Wunsch mit der Akku-Energie aus den Energiezählern des Wechselrichters (Optionen
+   „Akku geladen/entladen – Energiezähler“): Das BMS kann bei kleiner Last zu wenig Strom melden.
 3. **BMS-Ereignislog** für das Fenster „BMS-Log“: liefert ``/config/byd_hvs_logger/bmslog/ereignisse.json`` aus – nur mit
    Anmeldung (``/api/byd_hvs_logger/bmslog``) – und liest im gewählten Abstand (Standard alle 3 h) **selbst** aus dem
    Akku (ab 0.2.0; Adresse aus byd_hvs, Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py) oder stößt wie bisher
@@ -49,7 +50,7 @@ from homeassistant.util import dt as dt_util
 from . import archiv_core, archiv_reader, bmslog_core, bmslog_reader, health
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES, BMS_DB_NEW,
                     BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
-                    CONF_BMS_SOURCE, CONF_POLL, DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
+                    CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_POLL, DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SENSOR]
@@ -97,7 +98,11 @@ async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Optionen geändert (Formular oder Entitäten): neue Abstände ohne Neuladen übernehmen."""
     entry.runtime_data.poller.apply(entry.options.get(CONF_POLL, 0))
     entry.runtime_data.bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
-    entry.runtime_data.archiv.changed()  # „Tagesarchiv schreiben durch“ geändert → Attribut archiv_quelle neu
+    archiv = entry.runtime_data.archiv
+    archiv.changed()  # „Tagesarchiv schreiben durch“ geändert → Attribut archiv_quelle neu
+    if archiv.energy_changed() and archiv.source == "intern":
+        # andere Akku-Zähler: gleich neu rechnen (alle Tage im Archiv), nicht erst nachts
+        entry.async_create_background_task(hass, archiv.async_run(), "byd_hvs_logger Tagesarchiv neu rechnen")
 
 
 @callback
@@ -302,6 +307,7 @@ class ArchivScheduler(_Listeners):
         self.result: str | None = None
         self.writing = False
         self._published: str | None = None  # zuletzt im Sensor gemeldete Quelle (Attribut archiv_quelle)
+        self._energy_seen = self.energy
         self._store: Store = Store(hass, 1, f"{DOMAIN}.archiv")
         self._unsub = None
         self._run_lock = asyncio.Lock()
@@ -319,6 +325,19 @@ class ArchivScheduler(_Listeners):
         if src in ARCHIV_SOURCES:
             return src
         return "skript" if self.hass.services.has_service(*ARCHIV_SERVICE) else "intern"
+
+    @property
+    def energy(self) -> tuple[str, str] | None:
+        """Akku-Energiezähler (geladen, entladen) aus den Optionen – beide oder keiner."""
+        ein, eout = self.entry.options.get(CONF_ENERGY_IN), self.entry.options.get(CONF_ENERGY_OUT)
+        return (ein, eout) if ein and eout else None
+
+    @callback
+    def energy_changed(self) -> bool:
+        """Haben sich die Akku-Zähler seit dem letzten Aufruf (bzw. dem Laden) geändert? Merkt sich den neuen Stand."""
+        now = self.energy
+        changed, self._energy_seen = now != self._energy_seen, now
+        return changed
 
     @callback
     def changed(self) -> None:
@@ -400,8 +419,16 @@ class ArchivScheduler(_Listeners):
         if why:
             return False, f"Fehler: {why}"
         res = await self.hass.async_add_executor_job(
-            archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP)
+            archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP, self.energy)
         return res["ok"], res["result"]
+
+    async def async_check_energy(self, energy: tuple[str, str]) -> dict:
+        """Akku-Zähler gegen das BMS prüfen (Optionen-Dialog)."""
+        path, why = self._db_path()
+        if why:
+            return {"fehler": why}
+        return await self.hass.async_add_executor_job(
+            archiv_reader.check, path, self.out_dir, energy, str(self.hass.config.time_zone))
 
     async def _run_script(self) -> tuple[bool, str]:
         if not self.hass.services.has_service(*ARCHIV_SERVICE):
@@ -526,7 +553,8 @@ class Health(_Listeners):
         days = health.load_index(self.path)
         if days is None:
             return None
-        info = {"tage": len(days), "neuester_tag": days[-1]["day"] if days else None, "geaendert": mtime}
+        info = {"tage": len(days), "neuester_tag": days[-1]["day"] if days else None, "geaendert": mtime,
+                "tage_zaehler": sum(1 for e in days if e.get("es") == "wr")}
         try:
             return mtime, health.weakest_module(days), health.capacity(days), info
         except Exception:  # noqa: BLE001 – ein unerwarteter Index darf die Integration nicht stören

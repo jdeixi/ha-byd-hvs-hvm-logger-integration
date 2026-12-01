@@ -219,4 +219,6 @@ class ArchivSensor(SensorEntity):
         mtime = info.get("geaendert")
         return {"tage": info.get("tage"), "geaendert": dt_util.utc_from_timestamp(mtime).isoformat() if mtime else None,
                 "archiv_quelle": a.source, "letzter_lauf": a.last.isoformat() if a.last else None,
-                "letzter_lauf_ok": a.ok, "ergebnis": a.result, "schreibt_gerade": a.writing}
+                "letzter_lauf_ok": a.ok, "ergebnis": a.result, "schreibt_gerade": a.writing,
+                "energie_quelle": "wechselrichter" if a.energy else "bms", "energie_zaehler": list(a.energy) if a.energy else None,
+                "tage_energie_zaehler": info.get("tage_zaehler")}

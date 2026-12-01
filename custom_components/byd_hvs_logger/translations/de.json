@@ -29,18 +29,25 @@
           "abfrage_s": "Abfrageintervall (s)",
           "bmslog_h": "BMS-Log lesen alle (h)",
           "bmslog_quelle": "BMS-Log lesen durch",
-          "archiv_quelle": "Tagesarchiv schreiben durch"
+          "archiv_quelle": "Tagesarchiv schreiben durch",
+          "akku_energie_laden": "Akku geladen – Energiezähler (Wechselrichter)",
+          "akku_energie_entladen": "Akku entladen – Energiezähler (Wechselrichter)"
         },
         "data_description": {
           "abfrage_s": "0 = aus (es gilt das Intervall von byd_hvs), sonst 10–600 s.",
           "bmslog_h": "0 = aus (dann liest die Automation des Paketteils bmslog wie bisher), sonst 2–24 h. Standard 3 h; kürzer als 2 h bringt meist nichts, weil der Akku erst nach ~1,5 h Ruhe wieder bei den neuesten Einträgen beginnt.",
           "bmslog_quelle": "„Integration“ = diese Integration liest das Log selbst (Adresse aus byd_hvs, Datenbank /config/byd_bmslog.db, falls vorhanden). „Skript“ = stößt wie bisher shell_command.byd_bmslog_lesen des Paketteils bmslog an.",
-          "archiv_quelle": "„Integration“ = diese Integration schreibt das Archiv selbst, jede Nacht ab 00:20 (Vortag aus der HA-Datenbank, nur SQLite; nach einem Neustart fehlende Tage der letzten 9 Tage nachholen). „Skript“ = wie bisher schreibt die Automation des Paketteils archiv; der Knopf stößt dann shell_command.akku_archiv an."
+          "archiv_quelle": "„Integration“ = diese Integration schreibt das Archiv selbst, jede Nacht ab 00:20 (Vortag aus der HA-Datenbank, nur SQLite; nach einem Neustart fehlende Tage der letzten 9 Tage nachholen). „Skript“ = wie bisher schreibt die Automation des Paketteils archiv; der Knopf stößt dann shell_command.akku_archiv an.",
+          "akku_energie_laden": "Optional, zusammen mit dem nächsten Feld: Dann nimmt das Tagesarchiv die Akku-Energie (geladen/entladen, Kapazität, kWh je 100 %) aus diesen Zählern des Wechselrichters statt aus der Leistung von byd_hvs – das BMS kann bei kleiner Last zu wenig Strom melden (gemessen an einer HVS 12,8). Fronius: die SunSpec-Sensoren …mppt_module_2_lifetime_energy (geladen) und …mppt_module_3_lifetime_energy (entladen). Alle Tage im Archiv werden einmal neu gerechnet. Nur wenn die Integration das Archiv schreibt.",
+          "akku_energie_entladen": "Der Zähler für die entladene Energie (siehe oben). Beide leer = Energie wie bisher vom BMS."
         }
       }
     },
     "error": {
-      "too_low": "Mindestens 10 s (oder 0 = aus)."
+      "too_low": "Mindestens 10 s (oder 0 = aus).",
+      "energy_both": "Beide Zähler wählen (geladen und entladen, zwei verschiedene Sensoren) – oder keinen.",
+      "energy_bad": "Die Zähler passen nicht zum BMS (letzte {tage} Tage: geladen {ein}, entladen {eout}; in der Gegenrichtung gezählt {falsch}). Erwartet etwa 1,0–1,1 und höchstens 0,3 – vertauscht oder falscher Sensor?",
+      "energy_error": "Zähler nicht prüfbar: {fehler}"
     }
   },
   "entity": {

@@ -8,13 +8,17 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
-from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
+from homeassistant.helpers.selector import (EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
+                                            SelectSelectorMode)
 
 from .const import (ARCHIV_SOURCES, BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_ARCHIV_SOURCE, CONF_BMS, CONF_BMS_SOURCE,
-                    CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN)
+                    CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN)
+
+_ENERGY = (CONF_ENERGY_IN, CONF_ENERGY_OUT)
 
 
-def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None = None) -> vol.Schema:
+def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None = None,
+            energy: dict | None = None) -> vol.Schema:
     fields = {
         vol.Required(CONF_POLL, default=poll): vol.All(vol.Coerce(int), vol.Range(min=0, max=POLL_MAX)),
         vol.Required(CONF_BMS, default=bms): vol.All(vol.Coerce(int), vol.In(BMS_CHOICES)),
@@ -25,6 +29,10 @@ def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None =
     if archiv is not None:  # nur in den Optionen: wer schreibt das Tagesarchiv
         fields[vol.Required(CONF_ARCHIV_SOURCE, default=archiv)] = SelectSelector(SelectSelectorConfig(
             options=ARCHIV_SOURCES, translation_key=CONF_ARCHIV_SOURCE, mode=SelectSelectorMode.LIST))
+    if energy is not None:  # nur in den Optionen: Akku-Energiezähler des Wechselrichters (beide oder keiner)
+        for key in _ENERGY:
+            fields[vol.Optional(key, description={"suggested_value": energy.get(key)})] = EntitySelector(
+                EntitySelectorConfig(domain="sensor", device_class="energy"))
     return vol.Schema(fields)
 
 
@@ -57,13 +65,35 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
-        if user_input is not None:
-            errors = _check(user_input[CONF_POLL])
-            if not errors:
-                return self.async_create_entry(data={**self.config_entry.options, **user_input})
+        ph: dict[str, str] = {"ein": "–", "eout": "–", "falsch": "–", "tage": "0", "fehler": ""}
         o = self.config_entry.options
         rt = getattr(self.config_entry, "runtime_data", None)
+        if user_input is not None:
+            errors = _check(user_input[CONF_POLL])
+            ein, eout = user_input.get(CONF_ENERGY_IN), user_input.get(CONF_ENERGY_OUT)
+            if not errors and bool(ein) != bool(eout):
+                errors["base"] = "energy_both"
+            elif not errors and ein and (ein, eout) != (o.get(CONF_ENERGY_IN), o.get(CONF_ENERGY_OUT)) and rt is not None:
+                if ein == eout:
+                    errors["base"] = "energy_both"
+                else:
+                    c = await rt.archiv.async_check_energy((ein, eout))
+                    if c.get("fehler"):
+                        errors["base"], ph["fehler"] = "energy_error", c["fehler"]
+                    elif not c.get("ok"):
+                        fmt = lambda x: "–" if x is None else f"{x:.2f}".replace(".", ",")  # noqa: E731
+                        errors["base"] = "energy_bad"
+                        ph.update(ein=fmt(c["in"]), eout=fmt(c["out"]), tage=str(c["tage"]),
+                                  falsch=" / ".join(fmt(x) for x in c["falsch"]))
+            if not errors:
+                data = {**o, **user_input}
+                for key in _ENERGY:  # geleertes Feld = ohne Zähler
+                    if not user_input.get(key):
+                        data.pop(key, None)
+                return self.async_create_entry(data=data)
         src = o.get(CONF_BMS_SOURCE) or (rt.bms.source if rt else "intern")
         arc = o.get(CONF_ARCHIV_SOURCE) or (rt.archiv.source if rt else "intern")
-        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)), src, arc),
-                                    errors=errors)
+        cur = user_input if user_input is not None else o
+        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)), src, arc,
+                                                                        {k: cur.get(k) for k in _ENERGY}),
+                                    errors=errors, description_placeholders=ph)

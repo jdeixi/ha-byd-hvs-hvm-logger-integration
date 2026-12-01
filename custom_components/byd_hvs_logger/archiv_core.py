@@ -40,7 +40,7 @@ def _sleep(seconds):
     if STOP.wait(seconds):
         raise SystemExit("abgebrochen (Integration entladen oder Home Assistant fährt herunter)")
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 DEFAULT_OUT, DEFAULT_DB = "/config/byd_hvs_logger/archiv", "/config/home-assistant_v2.db"
 LOCK = ".akku_archiv.lock"      # Sperrdatei im Archivordner (Skript und Begleit-Integration)
 LOCK_MAX_S = 3600               # ältere Sperrdatei gilt als Rest eines abgebrochenen Laufs
@@ -50,6 +50,14 @@ IX = 4                          # Stand der Tageskennzahlen im Index (älter →
 FULL_MV, EMPTY_MV = 3640, 2865  # das BMS setzt 100 % bei höchster Zelle ≈ 3,65 V, 1 % bei tiefster Zelle ≈ 2,85 V
 PAIR_DAYS, PAIR_OTHER = 7, 0.15  # Kapazitäts-Messung: höchstens 7 Tage, Gegenrichtung höchstens 15 %
 GAP, BRIDGE = 600, 1800         # Lücken zwischen zwei Abfragen: bis GAP normal, bis BRIDGE nur bei gleicher Leistung (s)
+EN_MAX_WH = 15000               # Akku-Zähler: mehr als 15 kWh in einer Stunde gilt als Ausreißer (Stunde → BMS)
+EN_MIN_WH = 20                  # zeigt das BMS in einer Stunde weniger, wird die Zählerenergie nach der Zeit verteilt
+EN_BAND = (0.5, 2.0)            # Zähler/BMS je Tag und Richtung (ab 1 kWh, nur Tage ohne BMS-Lücken); außerhalb → BMS
+EN_WRONG = 0.3                  # mehr als 30 % der Zählerenergie in Stunden, in denen das BMS klar in die andere Richtung
+                                # arbeitet → falscher oder vertauschter Zähler, der Tag bleibt beim BMS
+EN_CHECK = (0.8, 1.3)           # Prüfung der Einstellung über 30 Tage: Zähler/BMS je Richtung
+EN_KEYS = ("es", "ek", "ezq", "ezf", "ein_b", "eout_b")
+UNIT_WH = {"Wh": 1.0, "kWh": 1000.0, "MWh": 1000000.0}
 TZ = None
 
 
@@ -128,8 +136,11 @@ def _bits(h):
     return out
 
 
-def day_metrics(o):
+def day_metrics(o, ch=None):
     """Energie, Kapazitäts-Anker und Ausgleich eines Tages (aus der Tagesdatei), für „Verlauf & Bericht“.
+    ch: Stundenwerte der Akku-Zähler {"in": {Stunde: Wh}, "out": {…}} (load_counters) – dann kommt die Energie aus den
+    Zählern, innerhalb der Stunde nach dem Leistungsverlauf des BMS verteilt (zusätzlicher Schlüssel zq = Anteil der
+    Stunden des Tages mit beiden Zählerwerten, %).
 
     ein/eout   geladen/entladen (Wh); ecv = Anteil des Tages mit Leistungswerten (%), gs = Änderung des Ladestands
                in Lücken ohne Leistungswerte (Punkte) – dann fehlt dort Energie
@@ -165,27 +176,37 @@ def day_metrics(o):
         s = soc[i]
         return s is not None and (s <= 2 or (s < 30 and lo[i] is not None and lo[i] <= EMPTY_MV))
 
+    E = [None] * n  # Energie je Abfrage-Abstand laut BMS (Wh, + = entladen)
+    for i in range(1, n):
+        g, pp, pn = dts[i] - dts[i - 1], p[i - 1], p[i]
+        if 0 < g <= GAP and pp is not None:
+            E[i] = pp * g / 3600.0
+        elif GAP < g <= BRIDGE and pp is not None and pn is not None and abs(pn - pp) <= max(300, 0.35 * abs(pp)):
+            E[i] = (pp + pn) / 2 * g / 3600.0  # Lücke bei gleichmäßiger Leistung überbrücken (z. B. Neustart)
+    CI = [0.0 if e is None or e > 0 else -e for e in E]  # geladen je Abstand
+    CO = [e if e is not None and e > 0 else 0.0 for e in E]  # entladen je Abstand
+    extra, zq, zw = [], None, None  # Zählerenergie in Stunden ohne BMS-Werte: (Zeit, geladen, entladen)
+    if ch is not None:
+        extra, zq, zw = _counter_energy(o, ch, E, CI, CO)
+    xi = 0
     for i in range(n):
         if i:
             g, pp, pn = dts[i] - dts[i - 1], p[i - 1], p[i]
             s0, s1 = soc[i - 1], soc[i]
-            e = None
-            if 0 < g <= GAP and pp is not None:
-                e = pp * g / 3600.0
-            elif GAP < g <= BRIDGE and pp is not None and pn is not None and abs(pn - pp) <= max(300, 0.35 * abs(pp)):
-                e = (pp + pn) / 2 * g / 3600.0  # Lücke bei gleichmäßiger Leistung überbrücken (z. B. Neustart)
-            if e is not None:
+            if E[i] is not None:
                 cov += g
-                if e > 0:
-                    eout += e
-                else:
-                    ein -= e
+                eout += CO[i]
+                ein += CI[i]
                 if (g <= 300 and pp > 100 and pn is not None and pn > 100 and s0 is not None and s1 is not None
                         and s1 >= 30 and s0 <= 95 and 0 <= s0 - s1 <= 3):
-                    kd += e
+                    kd += CO[i]
                     ks += s0 - s1
             elif s0 is not None and s1 is not None:
                 gs += abs(s1 - s0)  # Ladestand hat sich in einer nicht überbrückten Lücke geändert
+        while xi < len(extra) and extra[xi][0] <= o["t0"] + dts[i]:
+            ein += extra[xi][1]
+            eout += extra[xi][2]
+            xi += 1
         s = soc[i]
         if s is not None:
             if s < 70:
@@ -227,15 +248,119 @@ def day_metrics(o):
             continue
         bm.append([round(sum(row[k * per:(k + 1) * per]) / per, 1) for k in range(nm)])
         bn.append([sum(1 for x in row[k * per:(k + 1) * per] if x > 0) for k in range(nm)])
-    return {"ix": IX, "ein": int(round(ein)), "eout": int(round(eout)), "ecv": int(round(100 * cov / 86400)), "gs": round(gs, 1),
-            "kd": int(round(kd)), "ks": round(ks, 1), "an": an, "bm": bm, "bn": bn}
+    for x in extra[xi:]:
+        ein += x[1]
+        eout += x[2]
+    res = {"ix": IX, "ein": int(round(ein)), "eout": int(round(eout)), "ecv": int(round(100 * cov / 86400)), "gs": round(gs, 1),
+           "kd": int(round(kd)), "ks": round(ks, 1), "an": an, "bm": bm, "bn": bn}
+    if zq is not None:
+        res["zq"], res["zw"] = zq, zw
+    return res
 
 
-def _metrics(o):
+def _counter_energy(o, ch, E, CI, CO):
+    """Zählerenergie je Stunde auf die Abfrage-Abstände der Stunde verteilen (CI/CO werden ersetzt): nach dem
+    Leistungsverlauf des BMS, zeigt das BMS in dieser Richtung < EN_MIN_WH, gleichmäßig nach der Zeit. Stunden ohne
+    Zählerwert behalten die BMS-Werte; Stunden ohne BMS-Abstände kommen als eigene Posten dazu.
+    Ergebnis: (zusätzliche Posten [(Zeit, geladen, entladen)], Anteil Stunden mit beiden Zählerwerten in %,
+    [Wh geladen in Entlade-Stunden, Wh geladen gesamt, Wh entladen in Lade-Stunden, Wh entladen gesamt] laut Zähler)."""
+    dts, t0 = o["dt"], o["t0"]
+    a, b = day_bounds(date.fromisoformat(o["day"]))
+    a, b = int(round(a)), int(round(b))
+    by_h = {}
+    for i in range(1, len(dts)):
+        if E[i] is not None:
+            by_h.setdefault(int((t0 + dts[i - 1]) // 3600) * 3600, []).append(i)
+    extra, both, hours, wrong = [], 0, 0, [0.0, 0.0, 0.0, 0.0]
+    h = -(-a // 3600) * 3600  # nur Stunden ganz im Tag (bei Zeitzonen mit halben Stunden bleiben die Ränder beim BMS)
+    while h + 3600 <= b:
+        hours += 1
+        idxs = by_h.get(h, [])
+        cin, cout = ch["in"].get(h), ch["out"].get(h)
+        both += cin is not None and cout is not None
+        b_in, b_out = sum(CI[i] for i in idxs), sum(CO[i] for i in idxs)  # BMS, vor dem Ersetzen
+        if cin is not None:
+            wrong[1] += cin
+            wrong[0] += cin if b_out >= 100 and b_out > 3 * b_in else 0.0
+        if cout is not None:
+            wrong[3] += cout
+            wrong[2] += cout if b_in >= 100 and b_in > 3 * b_out else 0.0
+        add_in = add_out = 0.0
+        for C, arr in ((cin, CI), (cout, CO)):
+            if C is None:
+                continue
+            B = sum(arr[i] for i in idxs)
+            if B >= EN_MIN_WH:
+                for i in idxs:
+                    arr[i] = arr[i] * C / B
+            elif idxs:
+                dur = sum(dts[i] - dts[i - 1] for i in idxs) or 1
+                for i in idxs:
+                    arr[i] = C * (dts[i] - dts[i - 1]) / dur
+            elif arr is CI:
+                add_in = C
+            else:
+                add_out = C
+        if add_in or add_out:
+            extra.append((h + 3600, add_in, add_out))
+        h += 3600
+    return extra, (int(round(100 * both / hours)) if hours else 0), wrong
+
+
+def _wrong(zw):
+    """Anteil der Zählerenergie in Stunden der Gegenrichtung (geladen, entladen); None bei < 500 Wh."""
+    return [zw[0] / zw[1] if zw[1] >= 500 else None, zw[2] / zw[3] if zw[3] >= 500 else None]
+
+
+def _metrics(o, ch=None, ek=None):
+    """Kennzahlen eines Tages. Mit Zählern (ch, ek): Energie vom Zähler. Der Tag bleibt beim BMS (ezf = Zähler/BMS),
+    wenn ein Zähler zu oft in Stunden der Gegenrichtung zählt (EN_WRONG: falscher oder vertauschter Zähler) oder – nur
+    an Tagen ohne BMS-Lücken – das Verhältnis außerhalb EN_BAND liegt. An Tagen mit Lücken fehlt dem BMS Energie, der
+    Zähler hat sie (dort ist er gerade nützlich)."""
     try:
-        return day_metrics(o)
+        m = day_metrics(o)
+        if ch is None:
+            return m
+        w = day_metrics(o, ch)
+        zq, zw = w.pop("zq", 0), w.pop("zw", None)
+        if not zq:
+            return {**m, "es": "bms", "ek": ek, "ezq": 0}
+        r = [w[k] / m[k] if m[k] else None for k in ("ein", "eout")]
+        full = m.get("ecv", 0) >= 90 and m.get("gs", 0) <= 2
+        if (any(x is not None and x > EN_WRONG for x in _wrong(zw))
+                or full and any(m[k] >= 1000 and not EN_BAND[0] <= x <= EN_BAND[1] for k, x in zip(("ein", "eout"), r))):
+            return {**m, "es": "bms", "ek": ek, "ezq": zq, "ezf": [round(x, 3) if x is not None else None for x in r]}
+        return {**w, "es": "wr", "ek": ek, "ezq": zq, "ein_b": m["ein"], "eout_b": m["eout"]}
     except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
-        return {"ix": IX}
+        return {"ix": IX, **({"ek": ek} if ek else {})}
+
+
+def load_counters(con, energy, t_from, t_to):
+    """Stundenwerte zweier Akku-Energiezähler (geladen, entladen) aus der Langzeitstatistik von HA, nur lesend:
+    {"in": {Stunde (Unix-s): Wh}, "out": {…}}. Nur Stunden, deren Vorstunde auch da ist (sonst steckt eine Lücke darin)
+    und mit 0 ≤ Wh ≤ EN_MAX_WH (Ausreißer bleiben beim BMS). Fehler (keine Statistik, Einheit) als SystemExit."""
+    out = {}
+    for key, eid in zip(("in", "out"), energy):
+        m = con.execute("SELECT id, unit_of_measurement, has_sum FROM statistics_meta WHERE statistic_id = ?", (eid,)).fetchone()
+        if not m:
+            sys.exit(f"Keine Langzeitstatistik für {eid} – einen Energiezähler (state_class total_increasing) wählen.")
+        if not m[2]:
+            sys.exit(f"{eid} hat keine Summen in der Langzeitstatistik – einen Energiezähler (total_increasing) wählen.")
+        k = UNIT_WH.get(m[1])
+        if k is None:
+            sys.exit(f"{eid}: Einheit {m[1]!r} unbekannt (erwartet Wh, kWh oder MWh).")
+        rows = con.execute("SELECT start_ts, sum FROM statistics WHERE metadata_id = ? AND start_ts >= ? AND start_ts < ? "
+                           "ORDER BY start_ts", (m[0], t_from - 3600, t_to)).fetchall()
+        hours, prev = {}, None
+        for ts, s in rows:
+            ts = int(round(ts))
+            if prev is not None and ts - prev[0] == 3600 and s is not None and prev[1] is not None and ts >= t_from:
+                d = (s - prev[1]) * k
+                if 0 <= d <= EN_MAX_WH:
+                    hours[ts] = d
+            prev = (ts, s)
+        out[key] = hours
+    return out
 
 
 def capacity_pairs(idx):
@@ -280,13 +405,14 @@ def capacity_pairs(idx):
     return changed
 
 
-def backfill(out_dir, idx, budget=25.0):
+def backfill(out_dir, idx, budget=25.0, ch=None, ek=None):
     """Ältere Tage ohne aktuelle Kennzahlen (Modul-Abstand, Energie, Ausgleich) aus den Tagesdateien nachrechnen,
-    höchstens budget Sekunden je Lauf."""
+    höchstens budget Sekunden je Lauf. Mit Akku-Zählern (ch, ek) auch alle Tage, die noch nicht mit genau diesen
+    Zählern gerechnet sind; ohne Zähler die Tage, die noch Zählerwerte tragen (zurück auf das BMS)."""
     start, n = time.time(), 0
     for day in sorted(idx, reverse=True):  # neueste zuerst – die braucht die Karte zuerst
         e = idx[day]
-        if e.get("ix") == IX:
+        if e.get("ix") == IX and e.get("ek") == ek:
             continue
         if time.time() - start > budget:
             break
@@ -301,10 +427,12 @@ def backfill(out_dir, idx, budget=25.0):
                 summ = module_summary(o)
             except (KeyError, IndexError, TypeError, ValueError):
                 summ = None
-            met = _metrics(o)
+            met = _metrics(o, ch, ek)
         if summ or "md" not in e:
             e.update(summ or {"md": None})  # None = nicht möglich, nicht jedes Mal neu versuchen
-        e.update(met or {"ix": IX})
+        for k in EN_KEYS:
+            e.pop(k, None)
+        e.update(met or {"ix": IX, **({"ek": ek} if ek else {})})
         n += 1
     return n
 
@@ -436,7 +564,7 @@ def build(con, d, layout, prefix):
     return out, stats, socs, meta
 
 
-def write_day(out_dir, d, samples, stats, socs, meta, idx):
+def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
     key = d.strftime("%Y%m%d")
     path = os.path.join(out_dir, key + ".json")
     multi = len(meta) > 1
@@ -491,7 +619,7 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx):
                           "spMax": int(round(max(stats["sp"], e.get("spMax", 0) if lg else 0))),
                           "lo": int(round(min(stats["lo"], e.get("lo", 1e9) if lg else 1e9))),
                           "swMin": int(round(min(stats["sw"], e.get("swMin", 0) if lg else 0))),
-                          "src": "+".join(src), "complete": True, **(summ or {"md": None}), **_metrics(o)}
+                          "src": "+".join(src), "complete": True, **(summ or {"md": None}), **_metrics(o, ch, ek)}
     return len(o["dt"]), "+".join(src)
 
 
@@ -533,11 +661,7 @@ def take_lock(out_dir):
     raise SystemExit(f"Sperrdatei {path} lässt sich nicht anlegen")
 
 
-def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, catchup=9, allow_today=False):
-    """Ein Lauf: die letzten `catchup` vollständigen Tage ohne HA-Daten nachholen (oder genau `day`), Kennzahlen
-    älterer Tage nachrechnen, index.json schreiben. allow_today: den laufenden Tag zulassen (nur für Testordner).
-    Ergebnis: {"done": ["JJJJ-MM-TT (n Schritte, src)", …], "filled": n, "skipped": bool, "text": "archiviert: …"}.
-    Fehler (Datenbank nicht lesbar, keine Modul-Sensoren …) als SystemExit mit dem Grund."""
+def _set_tz(tzname, db):
     global TZ
     TZ = None
     tzname = tzname or ha_timezone(db)
@@ -546,12 +670,33 @@ def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, cat
             TZ = ZoneInfo(tzname)
         except Exception:
             TZ = None
+
+
+def _energy(energy):
+    """(geladen, entladen) prüfen; None/leer = ohne Zähler."""
+    if not energy or not any(energy):
+        return None
+    if len(energy) != 2 or not all(isinstance(x, str) and x.startswith("sensor.") for x in energy):
+        sys.exit("Akku-Zähler: zwei Sensoren angeben (geladen und entladen).")
+    if energy[0] == energy[1]:
+        sys.exit("Akku-Zähler: geladen und entladen müssen verschiedene Sensoren sein.")
+    return tuple(energy)
+
+
+def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, catchup=9, allow_today=False, energy=None):
+    """Ein Lauf: die letzten `catchup` vollständigen Tage ohne HA-Daten nachholen (oder genau `day`), Kennzahlen
+    älterer Tage nachrechnen, index.json schreiben. allow_today: den laufenden Tag zulassen (nur für Testordner).
+    energy: (geladen, entladen) – Akku-Energiezähler des Wechselrichters für die Energie-Kennzahlen (ab 1.5.0).
+    Ergebnis: {"done": ["JJJJ-MM-TT (n Schritte, src)", …], "filled": n, "skipped": bool, "text": "archiviert: …"}.
+    Fehler (Datenbank nicht lesbar, keine Modul-Sensoren …) als SystemExit mit dem Grund."""
+    energy = _energy(energy)
+    _set_tz(tzname, db)
     os.makedirs(out, exist_ok=True)
     lock = take_lock(out)
     if not lock:
         return {"done": [], "filled": 0, "skipped": True, "text": "übersprungen – das Archiv wird gerade geschrieben"}
     try:
-        return _run(out, db, prefix, day, catchup, allow_today)
+        return _run(out, db, prefix, day, catchup, allow_today, energy)
     finally:
         try:
             os.remove(lock)
@@ -559,7 +704,7 @@ def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, cat
             pass
 
 
-def _run(out, db, prefix, day, catchup, allow_today):
+def _run(out, db, prefix, day, catchup, allow_today, energy=None):
     idx_path = os.path.join(out, "index.json")
     try:
         idx = {e["day"]: e for e in json.load(open(idx_path))}
@@ -573,8 +718,22 @@ def _run(out, db, prefix, day, catchup, allow_today):
     else:
         days = [today - timedelta(days=i) for i in range(catchup, 0, -1)]
         days = [d for d in days if "ha" not in str(idx.get(d.isoformat(), {}).get("src", ""))]
-    filled = backfill(out, idx)  # unabhängig von der Datenbank
-    con = connect(db)
+    ch = ek = warn = None
+    if energy:  # Zählerwerte für alle Tage im Archiv und die neuen (eine Abfrage je Zähler)
+        con = connect(db)
+        first = min([date.fromisoformat(x) for x in idx] + days + [today])
+        try:
+            ch = load_counters(con, energy, int(day_bounds(first)[0]), int(day_bounds(today)[0]))
+            ek = "|".join(energy)
+        except (SystemExit, sqlite3.Error) as err:
+            # Zähler nicht lesbar (umbenannt, entfernt, Einheit …): den Tag trotzdem mit BMS-Energie schreiben – die
+            # Zellwerte hält HA nur ~10 Tage. Ältere Tage bleiben, wie sie sind (nicht aufs BMS zurückrechnen); die neuen
+            # tragen kein ek und werden nachgerechnet, sobald die Zähler wieder gehen.
+            ch, warn = None, f"Akku-Zähler nicht lesbar ({err}) – Energie dieses Laufs vom BMS"
+        filled = backfill(out, idx, ch=ch, ek=ek) if ek else 0
+    else:
+        filled = backfill(out, idx)  # unabhängig von der Datenbank
+        con = connect(db)
     try:
         layout = discover(con, prefix)
         if not layout:
@@ -584,7 +743,7 @@ def _run(out, db, prefix, day, catchup, allow_today):
             r = build(con, d, layout, prefix)
             if not r:
                 continue
-            n, src = write_day(out, d, *r, idx)
+            n, src = write_day(out, d, *r, idx, ch=ch, ek=ek)
             done.append(f"{d.isoformat()} ({n} Schritte, {src})")
     finally:
         con.close()
@@ -595,7 +754,56 @@ def _run(out, db, prefix, day, catchup, allow_today):
             json.dump(sorted(idx.values(), key=lambda e: e["day"]), fh, separators=(",", ":"))
         os.replace(tmp, idx_path)
     text = "archiviert: " + (", ".join(done) if done else "nichts Neues") + (f"; Kennzahlen für {filled} ältere Tage nachgerechnet" if filled else "")
-    return {"done": done, "filled": filled, "skipped": False, "text": text}
+    if energy:
+        wr = [e for e in idx.values() if e.get("es") == "wr"]
+        text += f"; Energie vom Zähler an {len(wr)} von {len(idx)} Tagen"
+    res = {"done": done, "filled": filled, "skipped": False, "text": text}
+    if warn:
+        res["warn"] = warn
+        res["text"] = text + "; " + warn
+    return res
+
+
+def energy_check(out=DEFAULT_OUT, db=DEFAULT_DB, energy=None, tzname=None, days=30):
+    """Zähler gegen BMS über die letzten `days` Archivtage ohne BMS-Lücken – zum Prüfen der Einstellung, bevor neu
+    gerechnet wird (gleiche Rechnung wie der Lauf, aus den Tagesdateien). Ergebnis {"in": Zähler/BMS, "out": …,
+    "falsch": [Anteil geladen in Entlade-Stunden, Anteil entladen in Lade-Stunden], "tage": n, "ok": bool}; Werte None
+    bei zu wenig Energie (< 5 kWh bzw. < 500 Wh). Fehler (keine Statistik, Einheit, Datenbank) als SystemExit."""
+    energy = _energy(energy)
+    if not energy:
+        sys.exit("Akku-Zähler: zwei Sensoren angeben (geladen und entladen).")
+    _set_tz(tzname, db)
+    try:
+        idx = {e["day"]: e for e in json.load(open(os.path.join(out, "index.json")))}
+    except (OSError, ValueError):
+        idx = {}
+    sel = [d for d in sorted(idx) if os.path.exists(os.path.join(out, d.replace("-", "") + ".json"))][-days:]
+    res = {"in": None, "out": None, "falsch": [None, None], "tage": 0, "ok": True}
+    if not sel:
+        return res
+    con = connect(db)
+    try:
+        ch = load_counters(con, energy, int(day_bounds(date.fromisoformat(sel[0]))[0]),
+                           int(day_bounds(date.fromisoformat(sel[-1]) + timedelta(days=1))[0]))
+    finally:
+        con.close()
+    S, Z, n = [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0
+    for d in sel:
+        try:
+            o = json.load(open(os.path.join(out, d.replace("-", "") + ".json")))
+            m, w = day_metrics(o), day_metrics(o, ch)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError):
+            continue
+        Z = [a + b for a, b in zip(Z, w.get("zw") or [0, 0, 0, 0])]
+        if w.get("zq", 0) < 90 or m.get("ecv", 0) < 90 or m.get("gs", 0) > 2:
+            continue  # Menge nur an Tagen, an denen beide Seiten vollständig sind
+        n += 1
+        S = [S[0] + w["ein"], S[1] + m["ein"], S[2] + w["eout"], S[3] + m["eout"]]
+    res.update({"in": round(S[0] / S[1], 3) if S[1] >= 5000 else None, "out": round(S[2] / S[3], 3) if S[3] >= 5000 else None,
+                "falsch": [None if x is None else round(x, 3) for x in _wrong(Z)], "tage": n})
+    res["ok"] = (all(x is None or EN_CHECK[0] <= x <= EN_CHECK[1] for x in (res["in"], res["out"]))
+                 and all(x is None or x <= EN_WRONG for x in res["falsch"]))
+    return res
 
 
 def main():
@@ -603,10 +811,22 @@ def main():
     ap.add_argument("--day"); ap.add_argument("--catchup", type=int, default=9)
     ap.add_argument("--out", default=DEFAULT_OUT); ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--prefix", default="byd"); ap.add_argument("--tz")
+    ap.add_argument("--energy-in"); ap.add_argument("--energy-out"); ap.add_argument("--energy-check", action="store_true")
     ap.add_argument("--version", action="version", version=VERSION)
     x = ap.parse_args()
-    r = run(x.out, x.db, x.prefix, x.tz, x.day, x.catchup, allow_today=os.path.abspath(x.out) != os.path.abspath(DEFAULT_OUT))
+    energy = (x.energy_in, x.energy_out) if (x.energy_in or x.energy_out) else None
+    if x.energy_check:
+        c = energy_check(x.out, x.db, energy, x.tz)
+        _say(f"Zähler/BMS über {c['tage']} Tage: geladen {c['in']}, entladen {c['out']} (erwartet ≈ 1,0–1,1); "
+              f"in der Gegenrichtung gezählt: {c['falsch']} (höchstens {EN_WRONG}) – {'passt' if c['ok'] else 'passt NICHT'}")
+        if not c["ok"]:
+            sys.exit(1)
+        return
+    r = run(x.out, x.db, x.prefix, x.tz, x.day, x.catchup, allow_today=os.path.abspath(x.out) != os.path.abspath(DEFAULT_OUT),
+            energy=energy)
     _say(r["text"])
+    if r.get("warn"):
+        sys.exit(r["warn"])  # Exit ≠ 0 → Meldung der Automation des Paketteils
 
 
 if __name__ == "__main__":

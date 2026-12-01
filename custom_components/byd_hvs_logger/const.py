@@ -37,3 +37,8 @@ ARCHIV_SERVICE = ("shell_command", "akku_archiv")  # aus archiv/akku_archiv_pake
 ARCHIV_AT = (0, 20)  # täglich ab 00:20 Ortszeit den Vortag – wie die Automation des Paketteils
 ARCHIV_CATCHUP = 9  # fehlende Tage der letzten 9 Tage nachholen (wie `--catchup 9`)
 ARCHIV_NOTIFY_ID = "akku_tagesarchiv"  # dieselbe Meldung wie bei der Automation des Paketteils
+
+# Akku-Energie im Tagesarchiv aus den Energiezählern des Wechselrichters (ab 0.5.0): beide gesetzt = Energie-Kennzahlen
+# (geladen/entladen, Kapazität, kWh je 100 %) aus deren Stundenstatistik statt aus der Leistung von byd_hvs.
+CONF_ENERGY_IN = "akku_energie_laden"
+CONF_ENERGY_OUT = "akku_energie_entladen"

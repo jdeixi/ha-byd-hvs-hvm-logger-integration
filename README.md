@@ -50,7 +50,28 @@ BMS-Log-Datenbank.
   „Akku-Tagesarchiv fehlgeschlagen“ in der Seitenleiste; nach einem Fehler versucht es die Integration stündlich neu,
   bei Erfolg verschwindet die Meldung.
 - **Sensor „Tagesarchiv“:** Zustand = neuester Tag im Archiv (sollte gestern sein), gleich wer schreibt. Attribute:
-  `tage`, `geaendert`, `archiv_quelle`, `letzter_lauf`, `letzter_lauf_ok`, `ergebnis`, `schreibt_gerade`.
+  `tage`, `geaendert`, `archiv_quelle`, `letzter_lauf`, `letzter_lauf_ok`, `ergebnis`, `schreibt_gerade`,
+  ab 0.5.0 `energie_quelle`, `energie_zaehler`, `tage_energie_zaehler`.
+
+## Akku-Energie vom Wechselrichter (ab 0.5.0)
+
+Das BMS kann bei kleiner Last zu wenig Strom melden (gemessen an einer HVS 12,8: nachts bis ~0,08 A, übers Jahr ~7 % der
+Akku-Energie; Energiebilanz des Wechselrichters und Smart Meter bestätigen die Zähler). Die Energiezähler des
+Wechselrichters sind genauer.
+
+- **Einstellen:** Optionen „Akku geladen – Energiezähler“ und „Akku entladen – Energiezähler“ (beide oder keiner;
+  Energie-Sensoren mit Langzeitstatistik). Fronius GEN24: SunSpec `…_mppt_module_2_lifetime_energy` (geladen) und
+  `…_mppt_module_3_lifetime_energy` (entladen). Gilt, wenn die Integration das Archiv schreibt.
+- **Prüfung beim Speichern:** Zähler gegen BMS über die letzten 30 Archivtage. Erwartet: Verhältnis 0,8–1,3 (typisch
+  1,0–1,1) und höchstens 30 % der Zählerenergie in Stunden, in denen das BMS klar in die andere Richtung arbeitet –
+  sonst Fehler im Dialog (vertauscht, falscher Sensor).
+- **Danach** rechnet die Integration sofort alle Archivtage neu (Sekunden): geladen/entladen, Anker, Kapazitäts-Messungen,
+  kWh je 100 % – also auch „Nutzbare Kapazität“. Quelle sind die Stundenwerte der Langzeitstatistik; innerhalb der
+  Stunde wird nach dem Leistungsverlauf des BMS verteilt (gegen 5-Minuten-Werte aus Solar.web: Kapazitätsfenster ±0,1 kWh).
+  Stunden mit Lücke oder Ausreißer bleiben beim BMS. Die BMS-Werte bleiben im Index (`ein_b`, `eout_b`), `es` sagt die
+  Quelle des Tages. Felder leeren = zurück auf das BMS.
+- **Zähler nicht lesbar** (umbenannt, entfernt, andere Einheit): Der Lauf schreibt den Tag trotzdem mit BMS-Energie,
+  meldet „Akku-Tagesarchiv fehlgeschlagen“ mit dem Grund und versucht es stündlich neu; ältere Tage bleiben unverändert.
 
 ## BMS-Ereignislog (ab 0.2.0)
 
@@ -131,7 +152,13 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   identical files byte for byte); a lock file in the archive folder keeps the integration and the script (1.4.0 or
   later) from writing at the same time. Button "Write daily archive now", sensor **"Daily archive"** (newest day;
   attributes `tage`, `geaendert`, `archiv_quelle`, `letzter_lauf`, `letzter_lauf_ok`, `ergebnis`, `schreibt_gerade`).
-  Failures show the notification "Battery daily archive failed" and are retried hourly. Option "Write daily archive by":
+  Failures show the notification "Battery daily archive failed" and are retried hourly.
+- **Battery energy from the inverter** (from 0.5.0): the BMS can report too little current at low load (on an
+  HVS 12.8 up to ~0.08 A at night, ~7 % of the battery energy over a year). Options "Battery charged – energy counter"
+  and "Battery discharged – energy counter" (both or none; Fronius GEN24: SunSpec `…_mppt_module_2_lifetime_energy` and
+  `…_mppt_module_3_lifetime_energy`). Checked against the BMS on saving (30 days); then all archive days are
+  recalculated from the counters' hourly statistics, spread within each hour by the BMS power curve. The BMS values
+  stay in the index (`ein_b`, `eout_b`). Option "Write daily archive by":
   "Integration" or "Script" (the automation of the archiv package part keeps writing; the button then triggers
   `shell_command.akku_archiv`). Without a setting it stays with the script as long as that action exists. Switching to
   "Integration" is enough: the package automation (package 1.9.0 or later) sees `archiv_quelle: intern` and does
