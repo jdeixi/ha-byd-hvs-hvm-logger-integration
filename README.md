@@ -1,5 +1,11 @@
 # BYD HVS/HVM Logger – Begleit-Integration
 
+> **AI disclosure:** The code and the documentation in this repository were written with Claude (Anthropic's AI). I
+> decide what gets built and use it every day with my own battery.
+>
+> **KI-Hinweis:** Der Code und die Anleitungen in diesem Repository wurden mit Claude (KI von Anthropic) geschrieben. Ich
+> entscheide, was gebaut wird, und nutze es täglich mit meinem eigenen Akku.
+
 Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https://github.com/jdeixi/ha-byd-hvs-hvm-logger)**
 (Akku-Zellen-Karte für die BYD Battery-Box Premium HVS/HVM über die Integration
 [byd_hvs](https://github.com/bbr111/byd_hvs)). Die Karten laufen auch ohne sie – mit ihr kommen diese Dinge dazu:
@@ -16,8 +22,10 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
 
 ## Einrichten
 
-1. HACS → ⋮ → **Benutzerdefinierte Repositories** → `https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration`, Typ
-   **Integration** → „BYD HVS/HVM Logger“ herunterladen → Home Assistant neu starten.
+1. Einstellungen → Marketplace → **Über Link hinzufügen** → `https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration` →
+   **Hinzufügen** → „BYD HVS/HVM Logger“ in der Liste öffnen → **Installieren**. Der Marketplace verlangt dafür einmal die
+   Verbindung mit einem GitHub-Konto. Vor Home Assistant 2026.11: HACS → ⋮ → **Benutzerdefinierte Repositories** →
+   dieselbe Adresse, Typ **Integration** → herunterladen → Home Assistant neu starten.
 2. Einstellungen → Geräte & Dienste → **Integration hinzufügen** → „BYD HVS/HVM Logger“ → Abfrageintervall wählen
    (0 = aus). Es gibt nur eine Instanz.
 3. Wer schon ein Archiv bzw. eine BMS-Ereignisliste unter `/config/www` hatte: verschieben –
@@ -168,6 +176,7 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`
   any more, where it would be public.
 
-Install: HACS → Custom repositories → this URL, type **Integration** → download → restart → Settings → Devices & services →
-Add integration → "BYD HVS/HVM Logger". Requires Home Assistant 2024.11 or newer; the daily archive needs the default
+Install: Settings → Marketplace → **Add from link** → this URL → **Add** → open it in the list → **Install** (asks you to
+connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger". Before Home
+Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. Requires Home Assistant 2024.11 or newer; the daily archive needs the default
 SQLite database (MariaDB/PostgreSQL are not supported). License: MIT.
