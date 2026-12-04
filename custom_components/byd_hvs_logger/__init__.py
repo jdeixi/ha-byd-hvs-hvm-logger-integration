@@ -11,7 +11,8 @@ Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
    Paketteils archiv (Einstellung „Tagesarchiv schreiben durch“). Knopf „Tagesarchiv jetzt schreiben“, Sensor
    „Tagesarchiv“ (neuester Tag, Attribut ``archiv_quelle`` – daran erkennt die Automation des Paketteils, dass sie
    nichts tun muss). Ab 0.5.0 auf Wunsch mit der Akku-Energie aus den Energiezählern des Wechselrichters (Optionen
-   „Akku geladen/entladen – Energiezähler“): Das BMS kann bei kleiner Last zu wenig Strom melden.
+   „Akku geladen/entladen – Energiezähler“): Das BMS kann bei kleiner Last zu wenig Strom melden. Ab 0.6.0 nimmt sie Tage
+   aus alten Logger-Dateien an, die die Karte „Daten-Import“ schickt (nur Administratoren, siehe archiv_import.py).
 3. **BMS-Ereignislog** für das Fenster „BMS-Log“: liefert ``/config/byd_hvs_logger/bmslog/ereignisse.json`` aus – nur mit
    Anmeldung (``/api/byd_hvs_logger/bmslog``) – und liest im gewählten Abstand (Standard alle 3 h) **selbst** aus dem
    Akku (ab 0.2.0; Adresse aus byd_hvs, Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py) oder stößt wie bisher
@@ -41,13 +42,13 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import archiv_core, archiv_reader, bmslog_core, bmslog_reader, health
+from . import archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES, BMS_DB_NEW,
                     BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
                     CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_POLL, DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
@@ -64,6 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.async_add_executor_job(_make_dirs, data_dir)
     if not hass.data.get(_VIEWS):  # Ansichten lassen sich nicht wieder abmelden – nur einmal registrieren
         hass.http.register_view(ArchivView(hass, data_dir))
+        hass.http.register_view(ArchivImportView(hass, data_dir))
         hass.http.register_view(BmsLogView(hass, data_dir))
         hass.data[_VIEWS] = True
     poller = Poller(hass, entry)
@@ -603,6 +605,51 @@ class ArchivView(_FileView):
         if not _ARCHIV_NAME.fullmatch(name):  # nur diese Dateinamen – kein Weg aus dem Ordner heraus
             raise web.HTTPNotFound
         return await self._send(self.data_dir / ARCHIV_DIR / name)
+
+
+class ArchivImportView(_FileView):
+    """Tage aus alten Logger-Dateien annehmen: GET = vorhandene Tage, POST {"days": […]} = aufnehmen, {"delete": […]} =
+    wieder entfernen. Ein Paket darf höchstens 16 MB haben (Grenze von Home Assistant)."""
+
+    url = "/api/byd_hvs_logger/archiv_import"
+    name = "api:byd_hvs_logger:archiv_import"
+
+    async def get(self, request: web.Request) -> web.Response:
+        return await self._run(request, archiv_import.days)
+
+    async def post(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+            func, arg = (archiv_import.remove, data["delete"]) if "delete" in data else (archiv_import.add, data["days"])
+        except (ValueError, KeyError, TypeError):
+            return self._error("format")
+        return await self._run(request, func, arg)
+
+    async def _run(self, request: web.Request, func, *args) -> web.Response:
+        if not request["hass_user"].is_admin:
+            raise Unauthorized
+        entry = next((e for e in self.hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED), None)
+        if entry is None:
+            raise web.HTTPNotFound
+        try:
+            days = await self.hass.async_add_executor_job(func, str(self.data_dir / ARCHIV_DIR), *args)
+        except archiv_import.ImportFehler as err:
+            return self._error(str(err))
+        except (OSError, SystemExit) as err:
+            _LOGGER.warning("Tagesarchiv-Import: %s", err)
+            return self.json_message(str(err), 500)
+        if args and days:
+            await entry.runtime_data.health.async_refresh()
+        return self.json({"days": days})
+
+    def _error(self, key: str) -> web.Response:
+        de = str(self.hass.config.language or "").startswith("de")
+        text, code = {
+            "belegt": (("Das Tagesarchiv wird gerade geschrieben. Bitte gleich noch einmal versuchen.", "The daily archive is being written right now. Please try again in a moment."), 409),
+            "index": (("Die Datei index.json im Tagesarchiv ist nicht lesbar.", "The file index.json in the daily archive cannot be read."), 500),
+            "format": (("Die Daten haben nicht das erwartete Format.", "The data does not have the expected format."), 400),
+        }[key]
+        return self.json_message(text[0 if de else 1], code, key)
 
 
 class BmsLogView(_FileView):

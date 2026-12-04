@@ -61,6 +61,13 @@ BMS-Log-Datenbank.
   `tage`, `geaendert`, `archiv_quelle`, `letzter_lauf`, `letzter_lauf_ok`, `ergebnis`, `schreibt_gerade`,
   ab 0.5.0 `energie_quelle`, `energie_zaehler`, `tage_energie_zaehler`.
 
+## Alte Tage aus dem BYD-Logger (ab 0.6.0)
+
+Die Karte **Daten-Import** des Kartenpakets (ab 1.19.0) rechnet die Tageslogs des „BYD-Logger mit Ladeleistungsbegrenzung“ im
+Browser um und schickt die Tage an die Integration (nur mit Administrator-Konto). Vorhandene Tage werden nie überschrieben.
+Beim Rückgängigmachen verschwinden nur Tage, die allein aus dem Logger stammen. Die Kennzahlen für „Verlauf & Bericht“ rechnet
+der nächtliche Lauf nach (bis zu 25 s je Nacht, bei vielen Tagen also über mehrere Nächte).
+
 ## Akku-Energie vom Wechselrichter (ab 0.5.0)
 
 Das BMS kann bei kleiner Last zu wenig Strom melden (gemessen an einer HVS 12,8: nachts bis ~0,08 A, übers Jahr ~7 % der
