@@ -5,12 +5,14 @@ In Home Assistant: Ausgaben gehen ins Protokoll (_say), Wartezeiten enden sofort
 """
 # ruff: noqa
 import argparse
+import bisect
 import json
 import os
 import re
 import sqlite3
 import sys
 import time
+from array import array
 from datetime import date, datetime, timedelta
 
 try:
@@ -40,7 +42,7 @@ def _sleep(seconds):
     if STOP.wait(seconds):
         raise SystemExit("abgebrochen (Integration entladen oder Home Assistant fährt herunter)")
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 DEFAULT_OUT, DEFAULT_DB = "/config/byd_hvs_logger/archiv", "/config/home-assistant_v2.db"
 LOCK = ".akku_archiv.lock"      # Sperrdatei im Archivordner (Skript und Begleit-Integration)
 LOCK_MAX_S = 3600               # ältere Sperrdatei gilt als Rest eines abgebrochenen Laufs
@@ -623,6 +625,400 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
     return len(o["dt"]), "+".join(src)
 
 
+# ── Tageslogs im Format des BYD-Loggers (gen24_bydctrl), ab 1.6.0 ─────────────────────────────────────────────────────
+# Jede Abfrage des Tages als Zeile, Aufbau wie die Dateien des BYD-Loggers (gemessen an 301 Tagen, 25.01.–28.11.2026):
+#   JJJJMMTT_BATT.log          INI, nennt die beiden Datendateien (diese Datei öffnet man im BYD-Logger)
+#   JJJJMMTT_BYD_BMS1.log      date SOC P U I tmin tmax Uc_delta Uc_min Uc_max Uc_av Um_Av1…n Ucell1…N, Zeilen enden mit Tab
+#   JJJJMMTT_BYD_BMS1_SEC.log  date Ulink E_charged E_discharged BAL0…BAL9, die Zeilen haben 12 Worte, kein Tab am Ende
+#   JJJJMMTT_BYD_BMS1_HA.log   Zusatz (nicht vom BYD-Logger): was HA mehr weiß – Temperatur je Fühler, SOH, Zustand …
+# ASCII, Zeilenende LF, Tabulator, drei Kopfzeilen, Zeit = Ortszeit ohne Zone. Bisher nur für HVS mit einem Turm –
+# für HVM/HVL und mehrere Türme gibt es keine Vorlage aus dem BYD-Logger, dort wird nichts geschrieben.
+LOGS_LEDGER = "tageslogs.json"  # Merkliste im Archivordner: welche Logger-Dateien dieses Skript geschrieben hat
+LOGS_GAP = 4.0                  # Zeitstempel bis 4 s nach dem ersten einer Abfrage gehören zur selben Abfrage
+LOGS_KEEP = 60                  # so viele Tage je Zielordner in der Merkliste behalten
+LOGS_BUDGET = 35.0              # Skript: danach keinen weiteren Tag beginnen (shell_command bricht nach 60 s ab)
+LOGS_BAD = ("unavailable", "unknown", "", None)
+# Spalte → Sensor von byd_hvs ({t} = Turm). Fehlt einer dieser Werte, gibt es zu dem Zeitpunkt keine Zeile.
+LOGS_NEED = (("soc", "tower_{t}_soc_diagnosis"), ("p", "power"), ("u", "battery_voltage"), ("i", "current"),
+             ("tmin", "min_temperature"), ("tmax", "max_temperature"), ("lo", "tower_{t}_min_cell_voltage_mv"),
+             ("hi", "tower_{t}_max_cell_voltage_mv"), ("ulink", "output_voltage"), ("ech", "tower_{t}_charge_total"),
+             ("edis", "tower_{t}_discharge_total"))
+# Ausgleich, Zusatzdatei und Kopf: fehlt der Wert, bleibt das Feld leer bzw. 0
+LOGS_HA = (("socb", "state_of_charge", "SOC_BMU"), ("soh", "tower_{t}_state_of_health", "SOH"),
+           ("state", "tower_{t}_state", "State"), ("err", "error_number", "Error"),
+           ("tbatt", "battery_temperature", "T_batt"), ("baln", "tower_{t}_balancing_count", "BAL_count"),
+           ("nlo", "tower_{t}_voltage_min_cell_no", "Ucmin_no"), ("nhi", "tower_{t}_voltage_max_cell_no", "Ucmax_no"),
+           ("ntlo", "tower_{t}_temperature_min_cell_no", "Tmin_no"), ("nthi", "tower_{t}_temperature_max_cell_no", "Tmax_no"))
+LOGS_STATIC_SENSORS = (("serial", "serial_number"), ("fwbmu", "bmu_firmware"), ("fwbms", "bms_firmware"), ("typ", "battery_type"))
+LOGS_MORE = (("bal", "tower_{t}_balancing_status"),) + tuple(x[:2] for x in LOGS_HA) + LOGS_STATIC_SENSORS
+# nur für die Zeitbasis: Jede Änderung eines Akku-Sensors verrät eine Abfrage (HA speichert nur Änderungen)
+LOGS_TICK = ("charge_total", "discharge_total", "eta", "max_voltage", "min_voltage", "state_of_health", "voltage_difference",
+             "error_string", "param_t", "tower_{t}_battery_voltage", "tower_{t}_current", "tower_{t}_eta",
+             "tower_{t}_output_voltage", "tower_{t}_state_string", "tower_{t}_temperature_max_cell",
+             "tower_{t}_temperature_min_cell")
+
+
+def logs_entities(prefix="byd", t=1):
+    """Sensoren von byd_hvs für die Tageslogs: ({Schlüssel: entity_id} für Spalten und Kopf, [entity_id] nur Zeitbasis)."""
+    ids = {k: f"sensor.{prefix}_{n.format(t=t)}" for k, n in LOGS_NEED + LOGS_MORE}
+    return ids, [f"sensor.{prefix}_{n.format(t=t)}" for n in LOGS_TICK]
+
+
+def logs_bal_words(hexs, n_words=12):
+    """Ausgleich von byd_hvs (Hex: Zeichen 0 = Zellen 1–4, höchstes Bit = niedrigste Zelle) → Worte des BYD-Loggers:
+    Wort w, Bit b (niedrigstes zuerst) = Zelle w·16 + b + 1. Die Worte 11 und 12 (Merker) kennt HA nicht: 0."""
+    words = [0] * n_words
+    if isinstance(hexs, str) and hexs and all(c in "0123456789abcdefABCDEF" for c in hexs):
+        cell = 0
+        for ch in hexs:
+            v = int(ch, 16)
+            for bit in (3, 2, 1, 0):
+                if (v >> bit) & 1 and cell // 16 < n_words:
+                    words[cell // 16] |= 1 << (cell % 16)
+                cell += 1
+    return words
+
+
+def _logs_f(x, n):
+    """Zahl mit n Nachkommastellen; „-0.0“ schreibt der BYD-Logger nie."""
+    s = "%.*f" % (n, x)
+    return s[1:] if s[0] == "-" and float(s) == 0 else s
+
+
+def _logs_at(tv, t):
+    """letzter Wert mit Zeit <= t aus (Zeiten, Werte)."""
+    i = bisect.bisect_right(tv[0], t) - 1
+    return tv[1][i] if i >= 0 else None
+
+
+def logger_day(d, mods, vals, a, b, battery=None, extra=True):
+    """Ein Tag im Format des BYD-Loggers – unabhängig von der Quelle (HA-Datenbank oder gesicherte Rohwerte).
+    mods: je Modul [(Zeit, Attribute des Modul-Sensors oder None)]; vals: {Schlüssel: [(Zeit, Zustand oder None)]} mit
+    den Schlüsseln aus LOGS_NEED und LOGS_MORE, weitere Schlüssel zählen nur für die Zeitbasis. None = nicht verfügbar
+    (so wird nichts über einen Ausfall hinweg weitergetragen). a, b: Tagesgrenzen (Unix-s); Werte vor a sind Startwerte.
+    battery: fertige Kopfzeile „Battery  : …“ (sonst aus dem Sensor serial_number).
+
+    Abfragen erkennen: HA speichert nur Änderungen. Alle Zeitstempel des Tages zusammen; was näher als LOGS_GAP am
+    Beginn einer Abfrage liegt, ist dieselbe Abfrage, die Zeile bekommt deren letzten Zeitstempel. Eine Zeile gibt es
+    nur, wenn alle Module und alle Werte aus LOGS_NEED da sind.
+    Ergebnis: {"files": {Dateiname: Text} (leer ohne Zeile; BATT.log zuletzt), "n": Zeilen, "polls": Abfragen,
+               "per": Zellen je Modul, "miss": Schlüssel aus LOGS_NEED, die den ganzen Tag fehlen}"""
+    key = d.strftime("%Y%m%d")
+    MT = [([t for t, _ in s], [v for _, v in s]) for s in mods]
+    VT = {k: ([t for t, _ in s], [v for _, v in s]) for k, s in vals.items()}
+    ts = sorted({t for T, _ in MT for t in T if a <= t < b} | {t for T, _ in VT.values() for t in T if a <= t < b})
+    polls = []
+    for t in ts:
+        if polls and t - polls[-1][0] < LOGS_GAP:
+            polls[-1][1] = t
+        else:
+            polls.append([t, t])
+    need, seen = [k for k, _ in LOGS_NEED], set()
+    n_mod, per, n_temp = len(mods), 0, 0
+    bms, sec, ha = [], [], []
+    for _, t in polls:
+        v = {k: num(_logs_at(VT[k], t)) if k in VT else None for k in need}
+        seen.update(k for k, x in v.items() if x is not None)
+        ms = [_logs_at(tv, t) for tv in MT]
+        if not ms or any(m is None for m in ms) or any(x is None for x in v.values()):
+            continue
+        try:
+            mv = [float(c) for m in ms for c in m["cell_voltages"]]
+            cells = [c / 1000 for c in mv]
+            avg = [(float(m["avg_voltage"]) if m.get("avg_voltage") is not None
+                    else sum(float(c) for c in m["cell_voltages"]) / len(m["cell_voltages"])) / 1000 for m in ms]
+        except (TypeError, ValueError):
+            continue
+        if min(cells) < 1.0 or len(cells) % n_mod or (per and len(cells) != n_mod * per):
+            continue
+        per = per or len(cells) // n_mod
+        stamp = (datetime.fromtimestamp(t, TZ) if TZ else datetime.fromtimestamp(t)).strftime("%Y-%m-%d %H:%M:%S")
+        lo, hi = v["lo"] / 1000, v["hi"] / 1000
+        # Uc_av: Mittel aus den ganzen Millivolt, kaufmännisch gerundet. Die Summe der Volt-Werte hinge in der letzten Stelle
+        # von der Python-Version ab (sum() rechnet ab 3.12 genauer) – Skript und Integration schrieben dann bei genau
+        # „halben“ Millivolt verschiedene Werte.
+        f = [stamp, _logs_f(v["soc"], 1), _logs_f(v["p"], 1), _logs_f(v["u"], 1), _logs_f(v["i"], 2), _logs_f(v["tmin"], 1),
+             _logs_f(v["tmax"], 1), _logs_f(hi - lo, 3), _logs_f(lo, 3), _logs_f(hi, 3), _logs_f(int(sum(mv) / len(mv) + 0.5) / 1000, 3)]
+        f += [_logs_f(x, 3) for x in avg] + [_logs_f(c, 3) for c in cells]
+        bms.append("\t".join(f) + "\t")
+        sec.append("\t".join([stamp, _logs_f(v["ulink"], 1), _logs_f(v["ech"], 3), _logs_f(v["edis"], 3)]
+                             + [str(w) for w in logs_bal_words(_logs_at(VT["bal"], t) if "bal" in VT else None)]))
+        if extra:
+            temps = [x for m in ms for x in (m.get("cell_temperatures") if isinstance(m.get("cell_temperatures"), list) else [])]
+            if not ha:
+                n_temp = len(temps)
+            raw = [_logs_at(VT[k], t) if k in VT else None for k, _, _ in LOGS_HA]
+            ha.append("\t".join([stamp] + [s.strip() if isinstance(s, str) and num(s) is not None else "" for s in raw]
+                                + ["%g" % float(x) if num(x) is not None else "" for x in (temps + [None] * n_temp)[:n_temp]]))
+    res = {"files": {}, "n": len(bms), "polls": len(polls), "per": per, "miss": [k for k in need if k not in seen]}
+    if not bms:
+        return res
+    end = lambda k: _logs_at(VT[k], b) if k in VT else None  # noqa: E731 – Stand am Tagesende
+    if battery is None:
+        s = re.sub(r"[^A-Za-z0-9-]", "x", str(end("serial") or ""))
+        battery = "Battery  : " + s + "x" * max(0, 24 - len(s))  # wie der BYD-Logger: auf 24 Zeichen mit x aufgefüllt
+    fw = lambda k: re.sub(r"[^0-9A-Za-z.]", "", str(end(k) or "").lstrip("Vv").split("-")[0])  # noqa: E731 – „V3.27-B“ → 3.27
+    head = ["created  : " + bms[0][:19], battery, "B-Typ    : 2"]
+    h1 = (["date", "SOC", "P", "U", "I", "tmin", "tmax", "Uc_delta", "Uc_min", "Uc_max", "Uc_av"]
+          + [f"Um_Av{i + 1}" for i in range(n_mod)] + [f"Ucell{i + 1}" for i in range(n_mod * per)])
+    h2 = ["date", "Ulink", "E_charged", "E_discharged"] + [f"BAL{i}" for i in range(10)]
+    out = {f"{key}_BYD_BMS1.log": head + ["\t".join(h1) + "\t"] + bms, f"{key}_BYD_BMS1_SEC.log": head + ["\t".join(h2)] + sec}
+    if extra:
+        h3 = ["date"] + [name for _, _, name in LOGS_HA] + [f"Tcell{i + 1}" for i in range(n_temp)]
+        out[f"{key}_BYD_BMS1_HA.log"] = head + ["\t".join(h3)] + ha
+    # HA kennt nur den aktiven Firmware-Stand des Steuergeräts: FWA und FWB sind gleich
+    out[f"{key}_BATT.log"] = ["[BATTERY]", "NUMBMS=1", "BTYPE=btHVS", f"NMODULES={n_mod}", "FWA=" + fw("fwbmu"), "FWB=" + fw("fwbmu"),
+                              "FWBMS=" + fw("fwbms"), f"BMSLOG1={key}_BYD_BMS1.log", f"BMSEXTRALOG1={key}_BYD_BMS1_SEC.log",
+                              "BMSLOG2=", "BMSEXTRALOG2=", "BMSLOG3=", "BMSEXTRALOG3="]
+    res["files"] = {name: "\n".join(lines) + "\n" for name, lines in out.items()}
+    res["first"], res["last"] = bms[0][:19], bms[-1][:19]
+    return res
+
+
+def logs_load(con, prefix, t, eids, a, b, live=None, carry=None):
+    """Reihen eines Tages aus der HA-Datenbank für logger_day: (mods, vals).
+    HA löscht nach der Aufbewahrungszeit (meist 10 Tage) auch den letzten Stand eines Sensors, der sich seither nicht
+    geändert hat (Akku im Winter in Ruhe: Leistung 0, Temperatur gleich). Dann fehlt der Startwert des Tages; er kommt
+      live:  {entity_id: (Zustand jetzt, seit wann unverändert in Unix-s)} – gilt für alle Zeiten danach (Integration)
+      carry: {"t": Tagesbeginn, "v": {Schlüssel: Wert}} – Stand am Ende des Vortags aus dem vorigen Lauf (Merkliste)."""
+    ok = lambda s: None if s in LOGS_BAD else s  # noqa: E731
+    mods = []
+    for eid in eids:
+        ser = []
+        for ts, s, js in rows(con, eid, a, b, attrs=True):
+            at = None
+            if s not in LOGS_BAD:
+                try:
+                    at = json.loads(js) if js else None
+                except ValueError:
+                    at = None
+                cv = at.get("cell_voltages") if isinstance(at, dict) else None
+                if isinstance(cv, list) and len(cv) >= 8:
+                    try:
+                        cv = array("H", cv)  # ein Tag sind ~21.000 Modul-Zustände: als Zahlenfeld ein Zehntel des Speichers
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+                    at = {"cell_voltages": cv, "avg_voltage": at.get("avg_voltage"), "cell_temperatures": at.get("cell_temperatures")}
+                else:
+                    at = None
+            ser.append((ts, at))
+        mods.append(ser)
+    ids, tick = logs_entities(prefix, t)
+    vals = {}
+    for k, eid in list(ids.items()) + [(e, e) for e in tick]:
+        ser = [(ts, ok(s)) for ts, s, _ in rows(con, eid, a, b)]
+        if k in ids:
+            lv = (live or {}).get(eid)
+            if not ser and lv and lv[1] < b:
+                ser = [(lv[1], ok(lv[0]))]
+            if carry and abs(carry.get("t", 0) - a) < 1 and k in (carry.get("v") or {}) and (not ser or ser[0][0] >= a):
+                ser.insert(0, (a - 0.001, carry["v"][k]))
+        vals[k] = ser
+    return mods, vals
+
+
+def _logs_ledger(out):
+    """Merkliste lesen: {"v": 1, "dirs": {Zielordner: {Tag: {"n", "ok", "t", "f": {Datei: Größe}, "p": im Gange}}},
+    "mnt": {Zielordner: Einhängepunkt beim letzten Schreiben}, "static": zuletzt bekannte Seriennummer/Firmware/Typ,
+    "carry": Stand am Ende des letzten vollständigen Tags}.
+    Nicht lesbar = leer: Dann gilt jede vorhandene Datei als fremd und bleibt, wie sie ist."""
+    try:
+        with open(os.path.join(out, LOGS_LEDGER), encoding="utf-8") as fh:
+            led = json.load(fh)
+        if not isinstance(led, dict) or not isinstance(led.get("dirs"), dict):
+            raise ValueError
+    except (OSError, ValueError):
+        led = {"v": 1, "dirs": {}}
+    return led
+
+
+def _logs_save(out, led):
+    tmp = os.path.join(out, LOGS_LEDGER + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(led, fh, separators=(",", ":"))
+    os.replace(tmp, os.path.join(out, LOGS_LEDGER))
+
+
+def _logs_mount(p):
+    """Nächster Einhängepunkt über dem Ordner: /share/nas für /share/nas/akku auf einem Netzwerkspeicher, sonst der
+    Ordner, in dem er lokal liegt (/share, /config, /)."""
+    p = os.path.realpath(p)
+    while not os.path.ismount(p):
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    return p
+
+
+def logs_target(logs, out, db):
+    """Zielordner prüfen: (Pfad, None) oder (None, Grund). Der Ordner wird nie von selbst angelegt (eine nicht verbundene
+    Freigabe soll auffallen, statt dass still auf die Platte von HA geschrieben wird) – außer im eigenen Datenordner
+    neben dem Archiv. Nichts unter /config/www: Das wäre ohne Anmeldung abrufbar.
+    Lag der Ordner beim letzten Schreiben auf einem eingehängten Speicher und der ist jetzt nicht eingehängt, wird nichts
+    geschrieben: HA kann dann einen leeren lokalen Ordner gleichen Namens zurücklassen, und Dateien darin würden das
+    spätere Einhängen der Freigabe verhindern (der Supervisor verlangt einen leeren Ordner). Der Schutz greift erst,
+    nachdem einmal dorthin geschrieben wurde (dann steht der Einhängepunkt in der Merkliste)."""
+    p = os.path.abspath(os.path.expanduser(str(logs)))
+    real = os.path.realpath(p)
+    www = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(db)), "www"))
+    if real == www or real.startswith(www + os.sep):
+        return None, f"Zielordner {p} liegt unter www – dort wäre alles ohne Anmeldung abrufbar"
+    was = (_logs_ledger(out).get("mnt") or {}).get(p)
+    if was and not os.path.ismount(was):
+        return None, (f"Zielordner {p} lag bisher auf dem eingebundenen Speicher {was}, der jetzt nicht da ist "
+                      f"(Freigabe nicht verbunden?) – nichts geschrieben")
+    own = os.path.realpath(os.path.dirname(os.path.abspath(out)))
+    try:
+        if not os.path.isdir(p):
+            if not real.startswith(own + os.sep):
+                return None, f"Zielordner {p} fehlt (Freigabe nicht verbunden?) – er wird nicht von selbst angelegt"
+            os.makedirs(p, exist_ok=True)
+        probe = os.path.join(p, f".ha_tageslogs_{os.getpid()}.tmp")
+        with open(probe, "w") as fh:
+            fh.write("x")
+        os.remove(probe)
+    except OSError as err:
+        return None, f"Zielordner {p} ist nicht beschreibbar ({type(err).__name__})"
+    return p, None
+
+
+def _logs_have(dirp, names, e):
+    """Zustand der Dateien eines Tages im Zielordner: "neu" (keine da), "fertig", "eigen" (von diesem Skript, aber
+    unvollständig) oder "fremd" (mindestens eine hat jemand anders geschrieben, z. B. der BYD-Logger – nie überschreiben).
+    Eigene Dateien erkennt die Merkliste an der Größe."""
+    e = e or {}
+    known = (e.get("f") or {}, e.get("p") or {})
+    have, full = 0, True
+    for n in names:
+        try:
+            size = os.path.getsize(os.path.join(dirp, n))
+        except OSError:
+            full = False
+            continue
+        have += 1
+        if not any(k.get(n) == size for k in known):
+            return "fremd"
+        full = full and known[0].get(n) == size
+    if not have:
+        return "neu"
+    return "fertig" if full and e.get("ok") else "eigen"
+
+
+def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget=None, extra=True):
+    """Tageslogs für `days` (älteste zuerst) in den Ordner `logs` schreiben, soweit sie dort fehlen oder von diesem Skript
+    stammen und unvollständig sind (heute „bis jetzt“). Ergebnis: (geschrieben [Text], Hinweise [Text], Warnung oder None).
+    Eine Warnung heißt: Es geht grundsätzlich nicht (Ordner, Sensoren, Akku-Typ) – der Aufrufer meldet sie."""
+    dirp, why = logs_target(logs, out, db)
+    if why:
+        return [], [], "Tageslogs: " + why
+    if len(layout) != 1:
+        return [], [], f"Tageslogs: im Format des BYD-Loggers bisher nur für einen Turm (hier {len(layout)})"
+    (t, eids), = layout.items()
+    ids, _ = logs_entities(prefix, t)
+    gone = [ids[k] for k, _ in LOGS_NEED if ids[k] not in (live or {})
+            and not con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (ids[k],)).fetchone()]
+    if gone:
+        return [], [], "Tageslogs: Sensoren fehlen (in byd_hvs deaktiviert?): " + ", ".join(gone)
+    led = _logs_ledger(out)
+    ld, static = led["dirs"].setdefault(dirp, {}), led.setdefault("static", {})
+    start, done, notes, warn, dirty = time.time(), [], [], None, False
+    for d in sorted(days):
+        key = d.strftime("%Y%m%d")
+        names = ([f"{key}_BYD_BMS1.log", f"{key}_BYD_BMS1_SEC.log"] + ([f"{key}_BYD_BMS1_HA.log"] if extra else [])
+                 + [f"{key}_BATT.log"])
+        st = _logs_have(dirp, names, ld.get(d.isoformat()))
+        if st == "fertig":
+            continue
+        if st == "fremd":
+            notes.append(f"{d.isoformat()}: vorhandene Dateien stammen nicht von hier – nicht überschrieben")
+            continue
+        if budget is not None and done and time.time() - start > budget:
+            notes.append("weitere Tage beim nächsten Lauf")
+            break
+        a, b = day_bounds(d)
+        mods, vals = logs_load(con, prefix, t, eids, a, b, live, led.get("carry"))
+        for k, _ in LOGS_STATIC_SENSORS:  # ändern sich fast nie – HA hat dann nach 10 Tagen keinen Wert mehr
+            last = next((v for _, v in reversed(vals.get(k) or []) if v is not None), None)
+            if last is not None:
+                static[k] = last
+            elif static.get(k) is not None:
+                vals[k] = [(a - 1, static[k])]
+        r = logger_day(d, mods, vals, a, b, extra=extra)
+        dirty = True
+        if d < today:
+            led["carry"] = {"t": b, "v": {k: vals[k][-1][1] for k in ids if vals.get(k)}}
+        typ = str(static.get("typ") or "").upper()
+        if r["n"] and (typ != "HVS" if typ else r["per"] != 32):
+            warn = f"Tageslogs: im Format des BYD-Loggers bisher nur für HVS (hier {typ or str(r['per']) + ' Zellen je Modul'})"
+            break
+        if not r["n"]:
+            if r["miss"] and r["polls"]:
+                notes.append(f"{d.isoformat()}: keine Werte von " + ", ".join(ids[k] for k in r["miss"]))
+            continue
+        sizes = {}
+        for name, text in r["files"].items():
+            data = text.encode("ascii", "replace")
+            with open(os.path.join(dirp, name + ".tmp"), "wb") as fh:
+                fh.write(data)
+            sizes[name] = len(data)
+        ld.setdefault(d.isoformat(), {})["p"] = sizes  # „im Gange“: Bricht es beim Umbenennen ab, bleiben es eigene Dateien
+        _logs_save(out, led)
+        for name in r["files"]:
+            os.replace(os.path.join(dirp, name + ".tmp"), os.path.join(dirp, name))
+        ld[d.isoformat()] = {"n": r["n"], "ok": d < today, "t": int(time.time()), "f": sizes}
+        led.setdefault("mnt", {})[dirp] = _logs_mount(dirp)
+        _logs_save(out, led)
+        done.append(f"{d.isoformat()} ({r['n']} Zeilen{'' if d < today else ', bis jetzt'})")
+    if dirty:
+        for k in sorted(ld)[:-LOGS_KEEP]:
+            del ld[k]
+        _logs_save(out, led)
+    return done, notes, warn
+
+
+def _logs_part(out, db, logs, prefix, days, today, live=None, budget=None):
+    """Tageslogs schreiben und nie mit einer Ausnahme zurückkommen – das Tagesarchiv darf daran nicht scheitern.
+    Ergebnis: (geschrieben, Text für die Ausgabe oder None, Warnung oder None)."""
+    try:
+        con = connect(db)
+        try:
+            layout = discover(con, prefix)
+            done, notes, warn = _logs_run(out, db, con, logs, layout, prefix, days, today, live, budget) if layout else (
+                [], [], f"Tageslogs: keine Modul-Sensoren sensor.{prefix}_tower_<t>_module_<m> in der Datenbank")
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError) as err:
+        done, notes, warn = [], [], f"Tageslogs: Fehler ({type(err).__name__}: {err})"
+    if warn and not done and not notes:
+        return done, None, warn  # ging gar nicht: Die Warnung sagt alles
+    return done, "Tageslogs: " + "; ".join([", ".join(done) if done else "nichts Neues"] + notes), warn
+
+
+def logs_today(out=DEFAULT_OUT, db=DEFAULT_DB, logs=None, prefix="byd", tzname=None, live=None):
+    """Den laufenden Tag „bis jetzt“ als Dateien im Format des BYD-Loggers schreiben (der Nachtlauf ersetzt sie später
+    durch den ganzen Tag). Ergebnis wie run: {"done", "skipped", "text"} und "warn", wenn es nicht geht."""
+    if not logs:
+        sys.exit("Kein Zielordner für die Tageslogs angegeben (--logs ORDNER).")
+    _set_tz(tzname, db)
+    os.makedirs(out, exist_ok=True)
+    lock = take_lock(out)
+    if not lock:
+        return {"done": [], "skipped": True, "text": "übersprungen – das Archiv wird gerade geschrieben"}
+    try:
+        today = datetime.now(TZ).date() if TZ else date.today()
+        done, text, warn = _logs_part(out, db, logs, prefix, [today], today, live)
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+    res = {"done": done, "skipped": False, "text": "; ".join(x for x in (text, warn) if x)}
+    if warn:
+        res["warn"] = warn
+    return res
+
+
 def _pid_alive(pid):
     try:
         os.kill(pid, 0)
@@ -683,11 +1079,15 @@ def _energy(energy):
     return tuple(energy)
 
 
-def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, catchup=9, allow_today=False, energy=None):
+def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, catchup=9, allow_today=False, energy=None,
+        logs=None, logs_live=None, logs_budget=None):
     """Ein Lauf: die letzten `catchup` vollständigen Tage ohne HA-Daten nachholen (oder genau `day`), Kennzahlen
     älterer Tage nachrechnen, index.json schreiben. allow_today: den laufenden Tag zulassen (nur für Testordner).
     energy: (geladen, entladen) – Akku-Energiezähler des Wechselrichters für die Energie-Kennzahlen (ab 1.5.0).
-    Ergebnis: {"done": ["JJJJ-MM-TT (n Schritte, src)", …], "filled": n, "skipped": bool, "text": "archiviert: …"}.
+    logs: Ordner für die Tageslogs im Format des BYD-Loggers (ab 1.6.0) – dieselben Tage zusätzlich als Dateien mit
+    jeder Abfrage; logs_live: Zustände aus HA als Startwerte (siehe logs_load), logs_budget: Sekunden (Skript).
+    Ergebnis: {"done": ["JJJJ-MM-TT (n Schritte, src)", …], "filled": n, "skipped": bool, "text": "archiviert: …"},
+    mit logs zusätzlich "logs": ["JJJJ-MM-TT (n Zeilen)", …]; "warn", wenn etwas nicht ging, das Archiv aber steht.
     Fehler (Datenbank nicht lesbar, keine Modul-Sensoren …) als SystemExit mit dem Grund."""
     energy = _energy(energy)
     _set_tz(tzname, db)
@@ -696,7 +1096,7 @@ def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, cat
     if not lock:
         return {"done": [], "filled": 0, "skipped": True, "text": "übersprungen – das Archiv wird gerade geschrieben"}
     try:
-        return _run(out, db, prefix, day, catchup, allow_today, energy)
+        return _run(out, db, prefix, day, catchup, allow_today, energy, logs, logs_live, logs_budget)
     finally:
         try:
             os.remove(lock)
@@ -704,7 +1104,7 @@ def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, cat
             pass
 
 
-def _run(out, db, prefix, day, catchup, allow_today, energy=None):
+def _run(out, db, prefix, day, catchup, allow_today, energy=None, logs=None, logs_live=None, logs_budget=None):
     idx_path = os.path.join(out, "index.json")
     try:
         idx = {e["day"]: e for e in json.load(open(idx_path))}
@@ -758,6 +1158,11 @@ def _run(out, db, prefix, day, catchup, allow_today, energy=None):
         wr = [e for e in idx.values() if e.get("es") == "wr"]
         text += f"; Energie vom Zähler an {len(wr)} von {len(idx)} Tagen"
     res = {"done": done, "filled": filled, "skipped": False, "text": text}
+    if logs:  # erst jetzt: Das Archiv ist geschrieben und hängt nicht an den Tageslogs
+        ldays = [date.fromisoformat(day)] if day else [today - timedelta(days=i) for i in range(catchup, 0, -1)]
+        res["logs"], ltext, lwarn = _logs_part(out, db, logs, prefix, ldays, today, logs_live, logs_budget)
+        text = res["text"] = text + ("; " + ltext if ltext else "")
+        warn = "; ".join(x for x in (warn, lwarn) if x) or None
     if warn:
         res["warn"] = warn
         res["text"] = text + "; " + warn
@@ -812,6 +1217,7 @@ def main():
     ap.add_argument("--out", default=DEFAULT_OUT); ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--prefix", default="byd"); ap.add_argument("--tz")
     ap.add_argument("--energy-in"); ap.add_argument("--energy-out"); ap.add_argument("--energy-check", action="store_true")
+    ap.add_argument("--logs"); ap.add_argument("--logs-today", action="store_true")
     ap.add_argument("--version", action="version", version=VERSION)
     x = ap.parse_args()
     energy = (x.energy_in, x.energy_out) if (x.energy_in or x.energy_out) else None
@@ -822,8 +1228,14 @@ def main():
         if not c["ok"]:
             sys.exit(1)
         return
+    if x.logs_today:
+        r = logs_today(x.out, x.db, x.logs, x.prefix, x.tz)
+        _say(r["text"])
+        if r.get("warn"):
+            sys.exit(1)
+        return
     r = run(x.out, x.db, x.prefix, x.tz, x.day, x.catchup, allow_today=os.path.abspath(x.out) != os.path.abspath(DEFAULT_OUT),
-            energy=energy)
+            energy=energy, logs=x.logs, logs_budget=LOGS_BUDGET)
     _say(r["text"])
     if r.get("warn"):
         sys.exit(r["warn"])  # Exit ≠ 0 → Meldung der Automation des Paketteils

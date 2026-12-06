@@ -9,16 +9,16 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
-                                            SelectSelectorMode)
+                                            SelectSelectorMode, TextSelector)
 
 from .const import (ARCHIV_SOURCES, BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_ARCHIV_SOURCE, CONF_BMS, CONF_BMS_SOURCE,
-                    CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN)
+                    CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN)
 
 _ENERGY = (CONF_ENERGY_IN, CONF_ENERGY_OUT)
 
 
 def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None = None,
-            energy: dict | None = None) -> vol.Schema:
+            energy: dict | None = None, logs: str | None = None) -> vol.Schema:
     fields = {
         vol.Required(CONF_POLL, default=poll): vol.All(vol.Coerce(int), vol.Range(min=0, max=POLL_MAX)),
         vol.Required(CONF_BMS, default=bms): vol.All(vol.Coerce(int), vol.In(BMS_CHOICES)),
@@ -33,6 +33,8 @@ def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None =
         for key in _ENERGY:
             fields[vol.Optional(key, description={"suggested_value": energy.get(key)})] = EntitySelector(
                 EntitySelectorConfig(domain="sensor", device_class="energy"))
+        # nur in den Optionen: Ordner für die Tageslogs im Format des BYD-Loggers (leer = aus)
+        fields[vol.Optional(CONF_LOGS_DIR, description={"suggested_value": logs or ""})] = TextSelector()
     return vol.Schema(fields)
 
 
@@ -85,15 +87,22 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
                         errors["base"] = "energy_bad"
                         ph.update(ein=fmt(c["in"]), eout=fmt(c["out"]), tage=str(c["tage"]),
                                   falsch=" / ".join(fmt(x) for x in c["falsch"]))
+            logs = str(user_input.get(CONF_LOGS_DIR) or "").strip()
+            if not errors and logs and logs != str(o.get(CONF_LOGS_DIR) or "") and rt is not None:
+                why = await rt.archiv.async_check_logs(logs)
+                if why:
+                    errors["base"], ph["fehler"] = "logs_bad", why
             if not errors:
-                data = {**o, **user_input}
+                data = {**o, **user_input, CONF_LOGS_DIR: logs}
                 for key in _ENERGY:  # geleertes Feld = ohne Zähler
                     if not user_input.get(key):
                         data.pop(key, None)
+                if not logs:  # geleertes Feld = ohne Tageslogs
+                    data.pop(CONF_LOGS_DIR, None)
                 return self.async_create_entry(data=data)
         src = o.get(CONF_BMS_SOURCE) or (rt.bms.source if rt else "intern")
         arc = o.get(CONF_ARCHIV_SOURCE) or (rt.archiv.source if rt else "intern")
         cur = user_input if user_input is not None else o
         return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)), src, arc,
-                                                                        {k: cur.get(k) for k in _ENERGY}),
+                                                                        {k: cur.get(k) for k in _ENERGY}, str(cur.get(CONF_LOGS_DIR) or "")),
                                     errors=errors, description_placeholders=ph)

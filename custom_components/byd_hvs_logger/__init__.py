@@ -13,6 +13,9 @@ Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
    nichts tun muss). Ab 0.5.0 auf Wunsch mit der Akku-Energie aus den Energiezählern des Wechselrichters (Optionen
    „Akku geladen/entladen – Energiezähler“): Das BMS kann bei kleiner Last zu wenig Strom melden. Ab 0.6.0 nimmt sie Tage
    aus alten Logger-Dateien an, die die Karte „Daten-Import“ schickt (nur Administratoren, siehe archiv_import.py).
+   Ab 0.7.0 auf Wunsch zusätzlich **Tageslogs im Format des BYD-Loggers** (Option „Tageslogs – Ordner“): derselbe
+   Nachtlauf schreibt den Vortag mit jeder Abfrage als JJJJMMTT_BATT.log, …_BYD_BMS1.log, …_BYD_BMS1_SEC.log und
+   …_BYD_BMS1_HA.log in einen Ordner (z. B. eine eingebundene Freigabe), Knopf „Tageslogs von heute schreiben“.
 3. **BMS-Ereignislog** für das Fenster „BMS-Log“: liefert ``/config/byd_hvs_logger/bmslog/ereignisse.json`` aus – nur mit
    Anmeldung (``/api/byd_hvs_logger/bmslog``) – und liest im gewählten Abstand (Standard alle 3 h) **selbst** aus dem
    Akku (ab 0.2.0; Adresse aus byd_hvs, Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py) oder stößt wie bisher
@@ -51,7 +54,8 @@ from homeassistant.util import dt as dt_util
 from . import archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES, BMS_DB_NEW,
                     BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
-                    CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_POLL, DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
+                    BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DATA_DIR, DOMAIN,
+                    POLL_MAX, POLL_MIN)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SENSOR]
@@ -102,8 +106,10 @@ async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     entry.runtime_data.bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     archiv = entry.runtime_data.archiv
     archiv.changed()  # „Tagesarchiv schreiben durch“ geändert → Attribut archiv_quelle neu
-    if archiv.energy_changed() and archiv.source == "intern":
-        # andere Akku-Zähler: gleich neu rechnen (alle Tage im Archiv), nicht erst nachts
+    energy, logs = archiv.energy_changed(), archiv.logs_changed()
+    if (energy or logs) and archiv.source == "intern":
+        # andere Akku-Zähler: gleich neu rechnen (alle Tage im Archiv), nicht erst nachts. Tageslogs eingeschaltet oder
+        # anderer Ordner: die letzten 9 Tage gleich schreiben – HA hält die feinen Werte meist nur 10 Tage.
         entry.async_create_background_task(hass, archiv.async_run(), "byd_hvs_logger Tagesarchiv neu rechnen")
 
 
@@ -310,6 +316,8 @@ class ArchivScheduler(_Listeners):
         self.writing = False
         self._published: str | None = None  # zuletzt im Sensor gemeldete Quelle (Attribut archiv_quelle)
         self._energy_seen = self.energy
+        self._logs_seen = self.logs_dir
+        self.logs_today: str | None = None  # Ergebnis des letzten „Tageslogs von heute schreiben“
         self._store: Store = Store(hass, 1, f"{DOMAIN}.archiv")
         self._unsub = None
         self._run_lock = asyncio.Lock()
@@ -340,6 +348,36 @@ class ArchivScheduler(_Listeners):
         now = self.energy
         changed, self._energy_seen = now != self._energy_seen, now
         return changed
+
+    @property
+    def logs_dir(self) -> str | None:
+        """Ordner für die Tageslogs im Format des BYD-Loggers – None = aus."""
+        return str(self.entry.options.get(CONF_LOGS_DIR) or "").strip() or None
+
+    @callback
+    def logs_changed(self) -> bool:
+        """Wurden die Tageslogs seit dem letzten Aufruf eingeschaltet oder der Ordner geändert? Merkt sich den Stand."""
+        now = self.logs_dir
+        changed, self._logs_seen = bool(now) and now != self._logs_seen, now
+        return changed
+
+    @callback
+    def _live(self) -> dict[str, tuple[str, float]]:
+        """Zustände der Akku-Sensoren jetzt, mit „seit wann unverändert“: Startwerte für die Tageslogs, wenn die
+        Datenbank von einem lange unveränderten Sensor keinen Stand mehr hat (HA löscht nach der Aufbewahrungszeit)."""
+        ids, _tick = archiv_core.logs_entities(BYD_PREFIX, 1)
+        states = ((eid, self.hass.states.get(eid)) for eid in ids.values())
+        return {eid: (st.state, st.last_changed.timestamp()) for eid, st in states if st is not None}
+
+    def logs_cannot(self) -> str | None:
+        """Grund, warum „Tageslogs von heute schreiben“ jetzt nicht geht, sonst None."""
+        if not self.logs_dir:
+            return "Kein Ordner für die Tageslogs eingestellt (Einstellungen der Integration: „Tageslogs – Ordner“)."
+        if self.source != "intern":
+            return "Tageslogs gibt es nur, wenn die Integration das Tagesarchiv schreibt („Tagesarchiv schreiben durch“)."
+        if self.writing or self._run_lock.locked() or archiv_reader.busy():
+            return "Das Tagesarchiv wird gerade geschrieben."
+        return self._db_path()[1]
 
     @callback
     def changed(self) -> None:
@@ -420,9 +458,43 @@ class ArchivScheduler(_Listeners):
         path, why = self._db_path()
         if why:
             return False, f"Fehler: {why}"
+        logs = self.logs_dir
+        extra = (logs, self._live()) if logs else ()  # ohne Tageslogs der Aufruf wie bisher
         res = await self.hass.async_add_executor_job(
-            archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP, self.energy)
+            archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP, self.energy, *extra)
         return res["ok"], res["result"]
+
+    async def async_logs_today(self) -> tuple[bool, str]:
+        """Den laufenden Tag „bis jetzt“ als Tageslogs schreiben (Knopf). Zählt nicht als Nachtlauf: `last` bleibt."""
+        why = self.logs_cannot()
+        if why:
+            return False, why
+        async with self._run_lock:
+            self.writing = True
+            self._notify()
+            try:
+                res = await self.hass.async_add_executor_job(
+                    archiv_reader.logs_today, self._db_path()[0], self.out_dir, str(self.hass.config.time_zone), self.logs_dir, self._live())
+            finally:
+                self.writing = False
+            self.logs_today = f"{dt_util.now().strftime('%Y-%m-%d %H:%M')}: {res['result']}"
+            (_LOGGER.info if res["ok"] else _LOGGER.warning)("Tageslogs von heute: %s", res["result"])
+            self._notify()
+        return res["ok"], res["result"]
+
+    async def async_check_logs(self, folder: str) -> str | None:
+        """Ordner und Akku für die Tageslogs prüfen (Optionen-Dialog): None = in Ordnung, sonst der Grund."""
+        if not os.path.isabs(folder):
+            return "Bitte einen vollständigen Pfad angeben, z. B. /share/akkulogs oder /config/byd_hvs_logger/tage."
+        typ, towers = self.hass.states.get(f"sensor.{BYD_PREFIX}_battery_type"), self.hass.states.get(f"sensor.{BYD_PREFIX}_towers")
+        if typ is not None and typ.state not in ("unknown", "unavailable", "") and typ.state.upper() != "HVS":
+            return f"Das Format des BYD-Loggers gibt es bisher nur für HVS (hier {typ.state})."
+        if towers is not None and towers.state.isdigit() and int(towers.state) > 1:
+            return f"Das Format des BYD-Loggers gibt es bisher nur für einen Turm (hier {towers.state})."
+        path, why = self._db_path()
+        if why:
+            return why
+        return await self.hass.async_add_executor_job(archiv_reader.logs_check, path, self.out_dir, folder)
 
     async def async_check_energy(self, energy: tuple[str, str]) -> dict:
         """Akku-Zähler gegen das BMS prüfen (Optionen-Dialog)."""

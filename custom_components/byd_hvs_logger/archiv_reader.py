@@ -24,22 +24,51 @@ def busy() -> bool:
     return _RUN.locked()
 
 
-def run(db_path: str, out_dir: str, tz_name: str, catchup: int, energy: tuple[str, str] | None = None) -> dict:
-    """Ein Lauf wie `akku_archiv.py --catchup N [--energy-in … --energy-out …]`.
-    Ergebnis: ok, skipped, result (Text), done (Tage), filled."""
+def run(db_path: str, out_dir: str, tz_name: str, catchup: int, energy: tuple[str, str] | None = None,
+        logs: str | None = None, live: dict | None = None) -> dict:
+    """Ein Lauf wie `akku_archiv.py --catchup N [--energy-in … --energy-out …] [--logs ORDNER]`.
+    logs: Ordner für die Tageslogs im Format des BYD-Loggers (None = aus); live: Zustände der Akku-Sensoren jetzt
+    {entity_id: (Zustand, seit wann unverändert)} als Startwerte, wenn die Datenbank keinen Stand mehr hat.
+    Ergebnis: ok, skipped, result (Text), done (Tage), filled, logs (Tage mit Tageslogs)."""
     if not _RUN.acquire(blocking=False):
-        return {"ok": True, "skipped": True, "result": "übersprungen – es läuft schon ein Lauf", "done": [], "filled": 0}
+        return {"ok": True, "skipped": True, "result": "übersprungen – es läuft schon ein Lauf", "done": [], "filled": 0, "logs": []}
     try:
-        r = core.run(out_dir, db_path, tzname=tz_name, catchup=catchup, energy=energy)
-        # warn: Tag geschrieben, aber die Akku-Zähler waren nicht lesbar → als Fehler melden (Meldung, stündlich neu)
-        return {"ok": not r.get("warn"), "skipped": r["skipped"], "result": r["text"], "done": r["done"], "filled": r["filled"]}
+        r = core.run(out_dir, db_path, tzname=tz_name, catchup=catchup, energy=energy, logs=logs or None, logs_live=live)
+        # warn: Tag geschrieben, aber die Akku-Zähler waren nicht lesbar oder die Tageslogs gingen nicht (Zielordner,
+        # Sensoren) → als Fehler melden (Meldung, stündlich neuer Versuch)
+        return {"ok": not r.get("warn"), "skipped": r["skipped"], "result": r["text"], "done": r["done"], "filled": r["filled"],
+                "logs": r.get("logs", [])}
     except SystemExit as err:  # Datenbank nicht lesbar, keine Modul-Sensoren … – normaler Ausgang, kein Absturz
-        return {"ok": False, "skipped": False, "result": f"Fehler: {err}", "done": [], "filled": 0}
+        return {"ok": False, "skipped": False, "result": f"Fehler: {err}", "done": [], "filled": 0, "logs": []}
     except Exception as err:  # noqa: BLE001 – nie mit einer Ausnahme aus dem Thread
         _LOGGER.exception("Tagesarchiv schreiben")
-        return {"ok": False, "skipped": False, "result": f"Fehler: {type(err).__name__}: {err}", "done": [], "filled": 0}
+        return {"ok": False, "skipped": False, "result": f"Fehler: {type(err).__name__}: {err}", "done": [], "filled": 0, "logs": []}
     finally:
         _RUN.release()
+
+
+def logs_today(db_path: str, out_dir: str, tz_name: str, logs: str, live: dict | None = None) -> dict:
+    """Den laufenden Tag „bis jetzt“ als Tageslogs schreiben (Knopf). Ergebnis: ok, skipped, result (Text), logs."""
+    if not _RUN.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "result": "übersprungen – es läuft schon ein Lauf", "logs": []}
+    try:
+        r = core.logs_today(out_dir, db_path, logs, tzname=tz_name, live=live)
+        return {"ok": not r.get("warn"), "skipped": r["skipped"], "result": r["text"], "logs": r["done"]}
+    except SystemExit as err:
+        return {"ok": False, "skipped": False, "result": f"Fehler: {err}", "logs": []}
+    except Exception as err:  # noqa: BLE001 – nie mit einer Ausnahme aus dem Thread
+        _LOGGER.exception("Tageslogs schreiben")
+        return {"ok": False, "skipped": False, "result": f"Fehler: {type(err).__name__}: {err}", "logs": []}
+    finally:
+        _RUN.release()
+
+
+def logs_check(db_path: str, out_dir: str, logs: str) -> str | None:
+    """Zielordner der Tageslogs prüfen (Optionen-Dialog): None = in Ordnung, sonst der Grund."""
+    try:
+        return core.logs_target(logs, out_dir, db_path)[1]
+    except Exception as err:  # noqa: BLE001
+        return f"{type(err).__name__}: {err}"
 
 
 def check(db_path: str, out_dir: str, energy: tuple[str, str], tz_name: str) -> dict:

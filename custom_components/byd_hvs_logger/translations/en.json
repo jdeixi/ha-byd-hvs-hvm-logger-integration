@@ -31,7 +31,8 @@
           "bmslog_quelle": "Read BMS log by",
           "archiv_quelle": "Write daily archive by",
           "akku_energie_laden": "Battery charged – energy counter (inverter)",
-          "akku_energie_entladen": "Battery discharged – energy counter (inverter)"
+          "akku_energie_entladen": "Battery discharged – energy counter (inverter)",
+          "tageslogs_ordner": "Daily logs – folder (BYD-Logger format)"
         },
         "data_description": {
           "abfrage_s": "0 = off (the byd_hvs interval applies), otherwise 10–600 s.",
@@ -39,7 +40,8 @@
           "bmslog_quelle": "\"Integration\" = this integration reads the log itself (address from byd_hvs, database /config/byd_bmslog.db if it exists). \"Script\" = triggers shell_command.byd_bmslog_lesen of the bmslog package part as before.",
           "archiv_quelle": "\"Integration\" = this integration writes the archive itself every night from 00:20 (previous day from the HA database, SQLite only; catches up missed days of the last 9 days after a restart). \"Script\" = the automation of the archiv package part writes as before; the button then triggers shell_command.akku_archiv.",
           "akku_energie_laden": "Optional, together with the next field: the daily archive then takes the battery energy (charged/discharged, capacity, kWh per 100 %) from these counters of the inverter instead of the byd_hvs power – the BMS can report too little current at low load (measured on an HVS 12.8). Fronius: the SunSpec sensors …mppt_module_2_lifetime_energy (charged) and …mppt_module_3_lifetime_energy (discharged). All days in the archive are recalculated once. Only when the integration writes the archive.",
-          "akku_energie_entladen": "The counter for the discharged energy (see above). Leave both empty = energy from the BMS as before."
+          "akku_energie_entladen": "The counter for the discharged energy (see above). Leave both empty = energy from the BMS as before.",
+          "tageslogs_ordner": "Optional. Empty = off. The nightly run then also writes the previous day with every poll (about every 20 s instead of every 2 minutes) as files in the format of the BYD-Logger tool (\"BYD-Logger mit Ladeleistungsbegrenzung\", gen24_bydctrl): YYYYMMDD_BATT.log, …_BYD_BMS1.log, …_BYD_BMS1_SEC.log, plus …_BYD_BMS1_HA.log with what Home Assistant knows in addition (every temperature probe, SOH, state). About 6 MB per day. The folder must exist, e.g. a network share mounted in Home Assistant (/share/…); /config/byd_hvs_logger/tage is created automatically but ends up in every backup. Missing days of the last 9 days are written right after saving. Files that were not written by this integration are never overwritten. HVS with one tower only so far. Only when the integration writes the archive."
         }
       }
     },
@@ -47,7 +49,8 @@
       "too_low": "At least 10 s (or 0 = off).",
       "energy_both": "Choose both counters (charged and discharged, two different sensors) – or neither.",
       "energy_bad": "The counters do not match the BMS (last {tage} days: charged {ein}, discharged {eout}; counted in the wrong direction {falsch}). Expected about 1.0–1.1 and at most 0.3 – swapped or wrong sensor?",
-      "energy_error": "Counters cannot be checked: {fehler}"
+      "energy_error": "Counters cannot be checked: {fehler}",
+      "logs_bad": "Daily logs are not possible: {fehler}"
     }
   },
   "entity": {
@@ -98,6 +101,9 @@
       },
       "archiv_schreiben": {
         "name": "Write daily archive now"
+      },
+      "tageslogs_heute": {
+        "name": "Write today's daily logs"
       }
     }
   },

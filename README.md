@@ -14,6 +14,7 @@ Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https:
 |---|---|
 | **Abfrageintervall** | stößt byd_hvs im gewählten Abstand an (10–600 s) – über die Aktion „Entität aktualisieren“, **ohne die Einstellungen von byd_hvs zu ändern**. Einstellbar in der Karte („⏱ Abfrage“), über die Zahl-Entität „Abfrageintervall“ oder in den Optionen. 0 = aus, dann gilt das Intervall von byd_hvs. |
 | **Tagesarchiv** für „Tag abspielen“ | **schreibt das Archiv selbst** (ab 0.4.0): jede Nacht ab 00:20 den Vortag aus der HA-Datenbank, nach einem Neustart fehlende Tage der letzten 9 Tage – ohne Skript, YAML und Neustart. Knopf „Tagesarchiv jetzt schreiben“, Sensor **„Tagesarchiv“** (neuester Tag). Liefert die Tage aus `/config/byd_hvs_logger/archiv/` an die Karte – **nur mit Anmeldung**. Wer den Paketteil archiv (Skript) weiter nutzen will, stellt „Tagesarchiv schreiben durch“ auf „Skript“. |
+| **Tageslogs** im Format des BYD-Loggers (ab 0.7.0, optional) | derselbe Nachtlauf schreibt den Vortag zusätzlich mit **jeder Abfrage** (etwa alle 20 s) als `JJJJMMTT_BATT.log`, `…_BYD_BMS1.log`, `…_BYD_BMS1_SEC.log` und `…_BYD_BMS1_HA.log` in einen Ordner deiner Wahl, z. B. eine eingebundene Freigabe. So bleibt der feine Verlauf, den HA nach etwa 10 Tagen löscht. Knopf „Tageslogs von heute schreiben“. Standard: aus. |
 | **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; Adresse aus byd_hvs) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
 | **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. |
 
@@ -36,7 +37,7 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
 Voraussetzung: Home Assistant 2024.11 oder neuer; für das Tagesarchiv die Standard-Datenbank SQLite (MariaDB/PostgreSQL
 werden nicht unterstützt). Nichts wird nach außen geschickt; die Integration spricht nur mit dem Akku (Adresse aus
 byd_hvs, Port 8080), liest die HA-Datenbank nur (Tagesarchiv) und schreibt nur in `/config/byd_hvs_logger/` bzw. in die
-BMS-Log-Datenbank.
+BMS-Log-Datenbank und, wenn du ihn einträgst, in den Ordner für die Tageslogs.
 
 ## Tagesarchiv (ab 0.4.0)
 
@@ -59,7 +60,7 @@ BMS-Log-Datenbank.
   bei Erfolg verschwindet die Meldung.
 - **Sensor „Tagesarchiv“:** Zustand = neuester Tag im Archiv (sollte gestern sein), gleich wer schreibt. Attribute:
   `tage`, `geaendert`, `archiv_quelle`, `letzter_lauf`, `letzter_lauf_ok`, `ergebnis`, `schreibt_gerade`,
-  ab 0.5.0 `energie_quelle`, `energie_zaehler`, `tage_energie_zaehler`.
+  ab 0.5.0 `energie_quelle`, `energie_zaehler`, `tage_energie_zaehler`, ab 0.7.0 `tageslogs_ordner`, `tageslogs_heute`.
 
 ## Alte Tage aus dem BYD-Logger (ab 0.6.0)
 
@@ -67,6 +68,51 @@ Die Karte **Daten-Import** des Kartenpakets (ab 1.19.0) rechnet die Tageslogs de
 Browser um und schickt die Tage an die Integration (nur mit Administrator-Konto). Vorhandene Tage werden nie überschrieben.
 Beim Rückgängigmachen verschwinden nur Tage, die allein aus dem Logger stammen. Die Kennzahlen für „Verlauf & Bericht“ rechnet
 der nächtliche Lauf nach (bis zu 25 s je Nacht, bei vielen Tagen also über mehrere Nächte).
+
+## Tageslogs im Format des BYD-Loggers (ab 0.7.0, optional)
+
+Das Tagesarchiv hat alle 2 Minuten einen Wert, ohne Strom, Zählerstände und einzelne Temperaturen. Den feinen Verlauf
+(jede Abfrage, etwa alle 20 s) löscht HA nach etwa 10 Tagen. Mit dieser Option schreibt der Nachtlauf ihn vorher als
+Dateien weg, aufgebaut wie die Tageslogs des „BYD-Logger mit Ladeleistungsbegrenzung“ (verglichen mit 301 Tagen echter
+Logs einer HVS 12,8). Der BYD-Logger lädt sie über „Logdatei laden“ → `JJJJMMTT_BATT.log` (getestet mit einem Tag einer
+HVS 12,8).
+
+- **Einschalten:** Konfigurieren → „Tageslogs – Ordner“ → vollständiger Pfad. Leer = aus. Gilt, wenn die Integration
+  das Archiv schreibt.
+- **Ordner:** Es muss ihn schon geben. Am besten eine in HA eingebundene Freigabe (Einstellungen → System → Speicher →
+  Netzwerkspeicher hinzufügen, Verwendung „Freigabe“ → `/share/<Name>`). Nur `/config/byd_hvs_logger/tage` (oder ein
+  anderer Ordner unter `/config/byd_hvs_logger/`) wird von selbst angelegt; das landet aber in jeder HA-Sicherung (rund
+  6 MB je Tag, 2,2 GB im Jahr). Unter `/config/www` schreibt die Integration nicht, dort wäre alles ohne Anmeldung
+  abrufbar. Beim Speichern prüft der Dialog, ob der Ordner da und beschreibbar ist.
+- **Dateien je Tag:** `JJJJMMTT_BATT.log` (nennt die beiden Datendateien), `JJJJMMTT_BYD_BMS1.log` (Ladestand mit
+  Kommastelle, Leistung, Spannung, Strom, Temperatur min/max, Zell-Kennzahlen, Modul-Mittel, jede Zelle),
+  `JJJJMMTT_BYD_BMS1_SEC.log` (Ausgangsspannung, Zählerstände geladen/entladen, Ausgleich je Zelle). Dazu
+  `JJJJMMTT_BYD_BMS1_HA.log` mit dem, was HA mehr weiß: jeder Temperaturfühler, SOH, Zustand und Fehlernummer des BMS,
+  Nummer der tiefsten und höchsten Zelle. Gleiche Zeilen und Zeitstempel wie `…_BYD_BMS1.log`.
+- **Ablauf:** Gleich nach dem Speichern die letzten 9 Tage, danach jede Nacht ab 00:20 der Vortag. Der Knopf
+  **„Tageslogs von heute schreiben“** schreibt den laufenden Tag bis jetzt; der Nachtlauf ersetzt ihn durch den ganzen
+  Tag. Die Tageslogs kommen erst, wenn das Tagesarchiv geschrieben ist, und können es nicht stören.
+- **Fehler:** Ist der Ordner nicht erreichbar (Freigabe nicht verbunden) oder fehlt ein Sensor, zeigt die Meldung
+  „Akku-Tagesarchiv fehlgeschlagen“ den Grund. Die Integration versucht es stündlich neu und holt die Tage nach,
+  solange HA die Werte noch hat. Ein Ordner außerhalb von `/config/byd_hvs_logger/` wird nie von selbst angelegt,
+  damit eine fehlende Freigabe auffällt.
+  Lag der Ordner zuletzt auf einem eingebundenen Netzwerkspeicher und ist der gerade nicht eingehängt, wird nichts
+  geschrieben: HA kann dann einen leeren Ordner gleichen Namens auf der eigenen Platte zurücklassen, und mit Dateien
+  darin könnte HA die Freigabe erst wieder einhängen, wenn er leer ist. Hast du den Netzwerkspeicher absichtlich entfernt,
+  trag einen anderen Ordner ein.
+- **Vorhandene Dateien** aus anderer Quelle (z. B. vom BYD-Logger selbst) werden nie überschrieben; der Tag wird
+  ausgelassen und im Ergebnis genannt. Was sie selbst geschrieben hat, merkt sich die Integration in
+  `/config/byd_hvs_logger/archiv/tageslogs.json`. Diese Datei nicht löschen: Ohne sie gelten auch die eigenen Dateien
+  als fremd und werden nicht mehr ersetzt.
+- **Lange unveränderte Werte:** HA löscht nach der Aufbewahrungszeit auch den letzten Stand eines Sensors, der sich
+  seither nicht geändert hat (Akku in Ruhe: Leistung 0, gleiche Temperatur). Dann nimmt die Integration den Zustand,
+  den HA gerade zeigt, wenn er schon vor dem Zeitpunkt so war, sonst den Stand vom Ende des Vortags.
+- **Unterschiede zum BYD-Logger:** HA fragt etwa alle 20 s ab, der Logger alle ~11 s. Die Ausgleichs-Worte 11 und 12
+  stehen auf 0, FWA und FWB sind gleich (HA kennt nur die aktive Firmware). Zeit ist Ortszeit ohne Zone wie beim
+  Logger. In der Kopfzeile steht die Seriennummer des Akkus wie beim Logger: die Dateien nicht öffentlich teilen.
+- **Grenzen:** bisher nur HVS mit einem Turm (für HVM/HVL und mehrere Türme fehlt eine Vorlage aus dem Logger), nur
+  SQLite. Nötig sind diese Sensoren von byd_hvs: Leistung, Strom, Akku- und Ausgangsspannung, Temperatur min/max, vom
+  Turm `soc_diagnosis`, `min_cell_voltage_mv`, `max_cell_voltage_mv`, `charge_total`, `discharge_total`.
 
 ## Akku-Energie vom Wechselrichter (ab 0.5.0)
 
@@ -179,6 +225,22 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   "Integration" is enough: the package automation (package 1.9.0 or later) sees `archiv_quelle: intern` and does
   nothing; then `/config/scripts/akku_archiv.py` and `/config/packages/akku_archiv.yaml` can go (restart HA). An older
   `akku_archiv.yaml` (up to package 1.8.0) does not check this – remove or replace it when switching.
+- **Daily logs in the BYD-Logger format** (from 0.7.0, optional, default off): option "Daily logs – folder" (full
+  path; the folder must exist, e.g. a network share mounted in HA under `/share/<name>`; only a folder below
+  `/config/byd_hvs_logger/` is created automatically, nothing is written below `/config/www`). The same nightly run
+  then also writes the previous day with **every poll** (about every 20 s) as `YYYYMMDD_BATT.log`,
+  `YYYYMMDD_BYD_BMS1.log` and `YYYYMMDD_BYD_BMS1_SEC.log`, built like the day logs of the "BYD-Logger mit
+  Ladeleistungsbegrenzung" tool (compared with 301 days of real logs of an HVS 12.8; the BYD-Logger loads them via
+  "Logdatei laden" → `YYYYMMDD_BATT.log`, tested with one day), plus `YYYYMMDD_BYD_BMS1_HA.log`
+  (every temperature probe, SOH, BMS state and error number, number of the lowest and highest cell). About 6 MB per
+  day. After saving, the last 9 days are written; the button "Write today's daily logs" writes the current day up to
+  now. Files from another source are never overwritten (the integration remembers its own in
+  `/config/byd_hvs_logger/archiv/tageslogs.json`; do not delete that file). If the folder cannot be reached, the
+  notification "Battery daily archive failed" names the reason and the run is retried hourly; if the folder was on a
+  mounted network storage last time and that storage is not mounted now, nothing is written. Differences to the
+  logger: ~20 s instead of ~11 s, balancing words 11 and 12 are 0, FWA = FWB. The header line contains the battery's
+  serial number: do not share the files publicly. HVS with one tower only so far; only when the integration writes the
+  archive. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
 - **Daily archive** for "Play back a day" and the **BMS event log** are served from `/config/byd_hvs_logger/` **only to
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`
   any more, where it would be public.

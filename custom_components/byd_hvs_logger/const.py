@@ -42,3 +42,9 @@ ARCHIV_NOTIFY_ID = "akku_tagesarchiv"  # dieselbe Meldung wie bei der Automation
 # (geladen/entladen, Kapazität, kWh je 100 %) aus deren Stundenstatistik statt aus der Leistung von byd_hvs.
 CONF_ENERGY_IN = "akku_energie_laden"
 CONF_ENERGY_OUT = "akku_energie_entladen"
+
+# Tageslogs im Format des BYD-Loggers (ab 0.7.0): Ordner, in den der Nachtlauf den Vortag zusätzlich mit jeder Abfrage
+# schreibt (JJJJMMTT_BATT.log, …_BYD_BMS1.log, …_BYD_BMS1_SEC.log, …_BYD_BMS1_HA.log). Leer = aus. Nur wenn die
+# Integration das Archiv schreibt; bisher nur HVS mit einem Turm.
+CONF_LOGS_DIR = "tageslogs_ordner"
+BYD_PREFIX = "byd"  # Anfang der Entitäts-IDs von byd_hvs, wie im Archiv

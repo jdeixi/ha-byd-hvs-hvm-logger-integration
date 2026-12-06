@@ -221,4 +221,5 @@ class ArchivSensor(SensorEntity):
                 "archiv_quelle": a.source, "letzter_lauf": a.last.isoformat() if a.last else None,
                 "letzter_lauf_ok": a.ok, "ergebnis": a.result, "schreibt_gerade": a.writing,
                 "energie_quelle": "wechselrichter" if a.energy else "bms", "energie_zaehler": list(a.energy) if a.energy else None,
-                "tage_energie_zaehler": info.get("tage_zaehler")}
+                "tage_energie_zaehler": info.get("tage_zaehler"),
+                "tageslogs_ordner": a.logs_dir, "tageslogs_heute": a.logs_today}
