@@ -44,8 +44,10 @@ SCHEMA_VERSION = 2
 # Ereignisse mit Schnappschuss ab Byte 8: [8] Status, [9] SOC, [10] SoH (bei Kalibrierungen: Ziel-SOC),
 # [11-12] Akkuspannung 0,1 V, [13-14] Ausgangsspannung 0,1 V, [15-16] Strom 0,1 A (vorzeichenbehaftet),
 # [17-18] höchste Zelle mV, [19-20] tiefste Zelle mV, [21] höchste Temperatur °C, [22] tiefste Temperatur °C
-SNAPSHOT = {2, 3, 4, 5, 6, 7, 9, 10, 13, 14, 16, 19, 20}
-CALIBRATION = {9, 10, 16}  # Byte 10 = Ziel-SOC statt SoH
+SNAPSHOT = {2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 16, 19, 20}
+CALIBRATION = {8, 9, 10, 16}  # Byte 10 = Ziel-SOC statt SoH
+# Code 8 („SOC calibration rough“) erst ab Paket 1.29.0 entschlüsselt – geprüft an zwei HVM-Logs mit Be Connect
+REDECODE = {"1.29.0": (8,)}  # je Version: Codes, deren schon gespeicherte Einträge ohne Werte nachgeholt werden
 FAULT_WORDS = ("fault", "error", "alarm", "protect")
 # Ereignisnamen beim direkten Lesen – BMS wie im Export (auch dessen Schreibweise), Rest nach sarnau/BYD-Battery-Box-Infos
 BMS_NAMES = {0: "Power ON", 1: "Power OFF", 2: "Events record", 3: "Timing", 4: "Start Charging", 5: "Stop Charging",
@@ -67,6 +69,7 @@ BMU_NAMES = {0: "Power ON", 1: "Power OFF", 2: "Events record", 4: "Start Chargi
              116: "Address registration failed", 117: "Parameters table Load Failed", 118: "System timing log",
              120: "Parameters table updating done"}
 NAMES_DE = {  # nur zur Anzeige; gespeichert wird der Originaltext
+    "SOC calibration rough": "SOC-Grobkalibrierung",
     "SOC calibration fine": "SOC-Feinkalibrierung",
     "Start end SOC calbration": "SOC-Kalibrierung am Ende (Start)",
     "SOC calibration stop": "SOC-Kalibrierung beendet",
@@ -114,7 +117,33 @@ def connect(path):
     if "ts_bms" not in cols:
         raise SystemExit(f"{path}: Datenbank aus einer Vorabversion – bitte löschen und neu einlesen")
     db.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
+    redecode(db)
     return db
+
+
+def redecode(db):
+    """Einträge ohne Werte, deren Code erst eine neuere Version entschlüsselt (REDECODE), nachträglich entschlüsseln.
+    Läuft bei jedem Öffnen (über den Index schnell), damit auch Einträge nachgeholt werden, die eine ältere Skript- oder
+    Integrationsversion später in dieselbe Datenbank schreibt. Nie BMU-Einträge."""
+    codes = sorted({c for cs in REDECODE.values() for c in cs})
+    n = 0
+    for rid, code, raw in db.execute(
+            f"SELECT id, code, raw FROM events WHERE code IN ({','.join('?' * len(codes))}) AND soc IS NULL "
+            "AND (unit IS NULL OR unit != 0)", codes).fetchall():
+        try:
+            b = [int(x, 16) for x in raw.split()]
+        except ValueError:
+            continue
+        d = decode(code, b)
+        if d:
+            db.execute("UPDATE events SET soc = ?, soc_target = ?, soh = ?, u_bat = ?, u_out = ?, i_a = ?, u_max_mv = ?, "
+                       "u_min_mv = ?, t_max = ?, t_min = ?, info = ? WHERE id = ?",
+                       (d.get("soc"), d.get("soc_target"), d.get("soh"), d.get("u_bat"), d.get("u_out"), d.get("i_a"),
+                        d.get("u_max_mv"), d.get("u_min_mv"), d.get("t_max"), d.get("t_min"), d.get("info"), rid))
+            n += 1
+    if n:
+        db.commit()
+    return n
 
 
 def le16(b, i, signed=False):
@@ -466,7 +495,7 @@ def _jumps(ends):
 
 
 # Kategorien für das Fenster „BMS-Log“ (die Karte filtert danach): Codes, die aus dem ganzen Log mitgehen
-EXPORT_ALWAYS = {0, 1, 9, 20, 101, 102, 103, 105, 106, 112, 113, 114, 115, 116, 117}
+EXPORT_ALWAYS = {0, 1, 8, 9, 20, 101, 102, 103, 105, 106, 112, 113, 114, 115, 116, 117}
 EXPORT_FIELDS = ["t", "code", "event", "unit", "soc", "ziel", "soh", "u_bat", "i_a", "u_max_mv", "u_min_mv", "t_max", "t_min", "info",
                  "raw", "versatz_s"]
 

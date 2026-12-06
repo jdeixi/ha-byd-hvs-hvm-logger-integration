@@ -25,7 +25,8 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
 
 1. Einstellungen → Marketplace → **Über Link hinzufügen** → `https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration` →
    **Hinzufügen** → „BYD HVS/HVM Logger“ in der Liste öffnen → **Installieren**. Der Marketplace verlangt dafür einmal die
-   Verbindung mit einem GitHub-Konto. Vor Home Assistant 2026.11: HACS → ⋮ → **Benutzerdefinierte Repositories** →
+   Verbindung mit einem GitHub-Konto. Ein Neustart ist dabei nicht nötig; erscheint die Integration im nächsten Schritt
+   nicht, Home Assistant einmal neu starten. Vor Home Assistant 2026.11: HACS → ⋮ → **Benutzerdefinierte Repositories** →
    dieselbe Adresse, Typ **Integration** → herunterladen → Home Assistant neu starten.
 2. Einstellungen → Geräte & Dienste → **Integration hinzufügen** → „BYD HVS/HVM Logger“ → Abfrageintervall wählen
    (0 = aus). Es gibt nur eine Instanz.
@@ -152,6 +153,9 @@ Wechselrichters sind genauer.
   des Paketteils (`letzte_kalibrierung_soc`, `kalibrierungen_30_tage`, `letzter_fehler`, `akku_uhr_versatz_s`,
   `letzter_lauf` …) plus `quelle` und `liest_gerade`. Die Zusammenfassung wird stündlich und nach jedem Lesen neu
   berechnet.
+- **Grobkalibrierung** (ab 0.7.1): „SOC calibration rough“ wird wie die Feinkalibrierung entschlüsselt (SOC vorher →
+  Ziel, Spannungen, Strom, Zellen, Temperaturen) und bleibt über 90 Tage hinaus in der Liste. Schon gespeicherte
+  Einträge werden beim nächsten Start nachträglich entschlüsselt. Der Sensor zählt weiter nur Feinkalibrierungen.
 
 ## Frühwarnung (ab 0.3.0)
 
@@ -200,7 +204,9 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   script (generated from it): only up to known entries, at most 25 pages per run, in chunks so byd_hvs keeps polling;
   the integration's own polling pauses meanwhile. Option "Read BMS log by": "Integration" or "Script" (keeps triggering
   `shell_command.byd_bmslog_lesen` of the bmslog package part). Without a setting it stays with the script as long as
-  that action exists. The script's database `/config/byd_bmslog.db` is reused.
+  that action exists. The script's database `/config/byd_bmslog.db` is reused. From 0.7.1 "SOC calibration rough" is
+  decoded like the fine calibration (entries already stored on the next start); the sensor still counts only
+  fine calibrations.
 - **Early warning** (from 0.3.0): three sensors – **"Weakest module"** (mV: lowest cell of the module vs its tower's
   median at the lowest SOC of the day, median of the last 7 days on which the SOC fell to 10 %; healthy modules −5 to
   −20 mV), **"Usable capacity"** (kWh: latest measured energy from full to empty – the lowest cell at ≈ 2.85 V, the
@@ -246,6 +252,7 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   any more, where it would be public.
 
 Install: Settings → Marketplace → **Add from link** → this URL → **Add** → open it in the list → **Install** (asks you to
-connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger". Before Home
+connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger" (if it is not offered
+there, restart Home Assistant once). Before Home
 Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. Requires Home Assistant 2024.11 or newer; the daily archive needs the default
 SQLite database (MariaDB/PostgreSQL are not supported). License: MIT.
