@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "BYD HVS/HVM Logger",
-        "description": "Companion integration for the \"HA BYD HVS/HVM Logger\" cards: triggers byd_hvs at the chosen interval and serves the daily archive and the BMS log only to logged-in users.",
+        "description": "Companion integration for the \"HA BYD HVS/HVM Logger\" cards: triggers byd_hvs at the chosen interval and serves the daily archive and the BMS log only to logged-in users.\n\n**Check** (read only)\n\n{p_byd} byd_hvs is set up  \n{p_werte} byd_hvs delivers values  \n{p_module} Module sensors (\"Aggregate modules\" in byd_hvs)  \n{p_balancing} Balancing sensor is enabled  \n{p_sqlite} HA database is SQLite (for the daily archive)\n\n✓ found · ✗ missing · – cannot be checked yet. You can set it up with ✗ as well; the integration then reminds you under Settings → Repairs. [What to do about ✗?]({l_hilfe})",
         "data": {
           "abfrage_s": "Polling interval (s)",
           "bmslog_h": "Read BMS log every (h)"
@@ -25,6 +25,7 @@
     "step": {
       "init": {
         "title": "Settings",
+        "description": "**Check** (read only)\n\n{p_byd} byd_hvs is set up  \n{p_werte} byd_hvs delivers values  \n{p_module} Module sensors (\"Aggregate modules\" in byd_hvs)  \n{p_balancing} Balancing sensor is enabled  \n{p_sqlite} HA database is SQLite (for the daily archive)\n\n✓ found · ✗ missing · – cannot be checked yet. [What to do about ✗?]({l_hilfe})",
         "data": {
           "abfrage_s": "Polling interval (s)",
           "bmslog_h": "Read BMS log every (h)",
@@ -51,6 +52,20 @@
       "energy_bad": "The counters do not match the BMS (last {tage} days: charged {ein}, discharged {eout}; counted in the wrong direction {falsch}). Expected about 1.0–1.1 and at most 0.3 – swapped or wrong sensor?",
       "energy_error": "Counters cannot be checked: {fehler}",
       "logs_bad": "Daily logs are not possible: {fehler}"
+    }
+  },
+  "issues": {
+    "byd_fehlt": {
+      "title": "byd_hvs is not set up",
+      "description": "The cards and this integration read the battery through the **byd_hvs** integration. It is not set up here, or it is disabled. Without it there is no cell data, the daily archive stays empty, and the integration cannot read the BMS log itself.\n\n**How to fix it:** install byd_hvs from the Marketplace, restart Home Assistant, then add it under Settings → Devices & services. Switch on \"Aggregate modules\" right there. [Guide, step 2]({l_schritt2})\n\nThis notice disappears by itself as soon as byd_hvs is set up."
+    },
+    "module_fehlen": {
+      "title": "byd_hvs: module sensors are missing",
+      "description": "byd_hvs delivers values, but no module sensors (for example `sensor.byd_tower_1_module_1`). Without them the \"Battery cells\" card shows no cells and the daily archive stays empty.\n\n**How to fix it:** [open byd_hvs]({l_byd}) → \"Configure\" → switch on **Aggregate modules** (aggregate_modules). [More in the guide]({l_hilfe})\n\nThis notice disappears by itself as soon as the sensors are there."
+    },
+    "balancing_aus": {
+      "title": "byd_hvs: balancing sensor is disabled",
+      "description": "Disabled: `{sensoren}` (the byd_hvs default). Without this sensor the cards do not show which cells are being balanced right now, and the daily archive does not record it.\n\n**How to fix it:** [open byd_hvs]({l_byd}) → Entities → enable the \"Balancing Status\" sensor, one per tower. [More in the guide]({l_hilfe})\n\nNot needed? Then ignore this notice. Otherwise it disappears by itself as soon as the sensor is enabled."
     }
   },
   "entity": {

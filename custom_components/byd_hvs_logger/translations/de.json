@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "BYD HVS/HVM Logger",
-        "description": "Begleit-Integration zu den Karten „HA BYD HVS/HVM Logger“: stößt byd_hvs im gewählten Abstand an und liefert Tagesarchiv und BMS-Log nur mit Anmeldung aus.",
+        "description": "Begleit-Integration zu den Karten „HA BYD HVS/HVM Logger“: stößt byd_hvs im gewählten Abstand an und liefert Tagesarchiv und BMS-Log nur mit Anmeldung aus.\n\n**Prüfung** (nur gelesen)\n\n{p_byd} byd_hvs ist eingerichtet  \n{p_werte} byd_hvs liefert Werte  \n{p_module} Modul-Sensoren („Module zusammenfassen“ in byd_hvs)  \n{p_balancing} Balancing-Sensor ist aktiviert  \n{p_sqlite} HA-Datenbank ist SQLite (für das Tagesarchiv)\n\n✓ gefunden · ✗ fehlt · – noch nicht prüfbar. Einrichten geht auch mit ✗; die Integration erinnert dann unter Einstellungen → Reparaturen daran. [Was tun bei ✗?]({l_hilfe})",
         "data": {
           "abfrage_s": "Abfrageintervall (s)",
           "bmslog_h": "BMS-Log lesen alle (h)"
@@ -25,6 +25,7 @@
     "step": {
       "init": {
         "title": "Einstellungen",
+        "description": "**Prüfung** (nur gelesen)\n\n{p_byd} byd_hvs ist eingerichtet  \n{p_werte} byd_hvs liefert Werte  \n{p_module} Modul-Sensoren („Module zusammenfassen“ in byd_hvs)  \n{p_balancing} Balancing-Sensor ist aktiviert  \n{p_sqlite} HA-Datenbank ist SQLite (für das Tagesarchiv)\n\n✓ gefunden · ✗ fehlt · – noch nicht prüfbar. [Was tun bei ✗?]({l_hilfe})",
         "data": {
           "abfrage_s": "Abfrageintervall (s)",
           "bmslog_h": "BMS-Log lesen alle (h)",
@@ -51,6 +52,20 @@
       "energy_bad": "Die Zähler passen nicht zum BMS (letzte {tage} Tage: geladen {ein}, entladen {eout}; in der Gegenrichtung gezählt {falsch}). Erwartet etwa 1,0–1,1 und höchstens 0,3 – vertauscht oder falscher Sensor?",
       "energy_error": "Zähler nicht prüfbar: {fehler}",
       "logs_bad": "Tageslogs nicht möglich: {fehler}"
+    }
+  },
+  "issues": {
+    "byd_fehlt": {
+      "title": "byd_hvs ist nicht eingerichtet",
+      "description": "Die Karten und diese Integration lesen den Akku über die Integration **byd_hvs**. Sie ist hier nicht eingerichtet oder deaktiviert. Ohne sie gibt es keine Zelldaten, das Tagesarchiv bleibt leer, und die Integration kann das BMS-Log nicht selbst lesen.\n\n**So geht es:** byd_hvs über den Marketplace installieren, Home Assistant neu starten, dann unter Einstellungen → Geräte & Dienste hinzufügen. Dort gleich „Module zusammenfassen“ einschalten. [Anleitung, Schritt 2]({l_schritt2})\n\nDieser Hinweis verschwindet von selbst, sobald byd_hvs eingerichtet ist."
+    },
+    "module_fehlen": {
+      "title": "byd_hvs: Modul-Sensoren fehlen",
+      "description": "byd_hvs liefert Werte, aber keine Modul-Sensoren (zum Beispiel `sensor.byd_tower_1_module_1`). Ohne sie zeigt die Karte „Akku-Zellen“ keine Zellen, und das Tagesarchiv bleibt leer.\n\n**So geht es:** [byd_hvs öffnen]({l_byd}) → „Konfigurieren“ → **Module zusammenfassen** (aggregate_modules) einschalten. [Mehr dazu in der Anleitung]({l_hilfe})\n\nDieser Hinweis verschwindet von selbst, sobald die Sensoren da sind."
+    },
+    "balancing_aus": {
+      "title": "byd_hvs: Balancing-Sensor ist deaktiviert",
+      "description": "Deaktiviert: `{sensoren}` (bei byd_hvs ab Werk so). Ohne diesen Sensor zeigen die Karten nicht, welche Zellen gerade ausgeglichen werden, und das Tagesarchiv merkt es sich nicht.\n\n**So geht es:** [byd_hvs öffnen]({l_byd}) → Entitäten → den Sensor „Balancing Status“ aktivieren, je Turm einer. [Mehr dazu in der Anleitung]({l_hilfe})\n\nNicht gewünscht? Dann diesen Hinweis ignorieren. Sonst verschwindet er von selbst, sobald der Sensor aktiv ist."
     }
   },
   "entity": {

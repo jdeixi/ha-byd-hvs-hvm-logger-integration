@@ -2,6 +2,7 @@
   "domain": "byd_hvs_logger",
   "name": "BYD HVS/HVM Logger",
   "after_dependencies": [
+    "automation",
     "recorder"
   ],
   "categories": [
@@ -20,5 +21,5 @@
   "issue_tracker": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.7.1"
+  "version": "0.8.0"
 }

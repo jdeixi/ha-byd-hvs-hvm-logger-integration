@@ -1,6 +1,6 @@
 """BYD HVS/HVM Logger – Begleit-Integration zu den Karten des Pakets „HA BYD HVS/HVM Logger“.
 
-Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
+Sie macht fünf Dinge, die eine Karte allein nicht sauber kann:
 
 1. **Abfrageintervall:** Stößt die Integration byd_hvs in einem einstellbaren Abstand an (Aktion
    ``homeassistant.update_entity`` auf eine ihrer Entitäten – byd_hvs aktualisiert dann alle Werte). Die Einstellungen
@@ -23,6 +23,10 @@ Sie macht vier Dinge, die eine Karte allein nicht sauber kann:
    Knopf „BMS-Log jetzt lesen“, Sensoren „nächster Lesevorgang“ und „letzte Kalibrierung“ (wie der Sensor des Pakets).
 4. **Frühwarnung** (ab 0.3.0): Sensoren „Schwächstes Modul“ und „Nutzbare Kapazität“ aus dem Tagesarchiv (index.json,
    siehe health.py) und „SOC-Sprung unten“ aus dem BMS-Log – für den Blueprint byd_akku_fruehwarnung.yaml des Pakets.
+
+5. **Sagen, was fehlt** (ab 0.8.0): Hinweise unter Einstellungen → Reparaturen (hinweise.py), dieselbe Prüfung im
+   Einrichtungsdialog und in „Konfigurieren“ (pruefung.py) und eine Diagnose zum Herunterladen ohne persönliche
+   Daten (diagnostics.py). Nur lesen, nichts ändern.
 
 Die Dateien schreibt die Integration selbst oder wie bisher die Skripte des Kartenpakets (``archiv/akku_archiv.py``,
 ``bmslog/byd_bmslog.py``). Unter ``/config/www`` liegt nichts mehr – dort wäre alles ohne Anmeldung abrufbar.
@@ -51,11 +55,12 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health
+from . import archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health, pruefung
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES, BMS_DB_NEW,
                     BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
                     BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DATA_DIR, DOMAIN,
                     POLL_MAX, POLL_MIN)
+from .hinweise import Hinweise, alle_entfernen
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SENSOR]
@@ -81,13 +86,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hl.async_load()
     archiv = ArchivScheduler(hass, entry, data_dir, hl)
     await archiv.async_load()
-    entry.runtime_data = Runtime(poller, bms, hl, archiv)
+    hinweise = Hinweise(hass, entry)
+    entry.runtime_data = Runtime(poller, bms, hl, archiv, hinweise)
     poller.apply(entry.options.get(CONF_POLL, 0))
     bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     # Home Assistant fährt herunter: laufendes Lesen sofort beenden (Wartezeiten bis 150 s; Archiv: Warten auf die Datenbank)
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop_reading))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    hinweise.async_start()  # Hinweise unter „Reparaturen“ (ab 0.8.0): prüft erst nach dem Start von HA
     return True
 
 
@@ -97,7 +104,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data.bms.shutdown()
     entry.runtime_data.health.stop()
     entry.runtime_data.archiv.shutdown()
+    if entry.runtime_data.hinweise is not None:
+        entry.runtime_data.hinweise.async_stop(entfernen=bool(entry.disabled_by))  # nur neu geladen: Hinweise bleiben
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Die Integration wird gelöscht: ihre Hinweise unter „Reparaturen“ auch."""
+    alle_entfernen(hass)
 
 
 async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -385,22 +399,7 @@ class ArchivScheduler(_Listeners):
 
     def _db_path(self) -> tuple[str | None, str | None]:
         """Datei der HA-Datenbank (aus dem Recorder) – oder der Grund, warum es nicht geht (nur SQLite)."""
-        url = None
-        if "recorder" in self.hass.config.components:
-            try:
-                from homeassistant.components.recorder import get_instance  # noqa: PLC0415 – nur wenn der Recorder läuft
-
-                url = getattr(get_instance(self.hass), "db_url", None)
-            except Exception:  # noqa: BLE001 – dann die Standard-Datei
-                url = None
-        if not url:
-            return self.hass.config.path("home-assistant_v2.db"), None
-        if url.startswith("sqlite:///"):
-            path = url[len("sqlite:///"):].split("?", 1)[0]
-            if path and path != ":memory:":
-                return (path if os.path.isabs(path) else self.hass.config.path(path)), None
-        # nur das Schema nennen – die Adresse kann Zugangsdaten enthalten
-        return None, f"nur mit der Standard-Datenbank SQLite möglich (der Recorder nutzt {url.split(':', 1)[0]})"
+        return pruefung.db_path(self.hass)
 
     def cannot_run(self) -> str | None:
         """Grund, warum jetzt nicht geschrieben werden kann (für den Knopf), sonst None."""
@@ -539,6 +538,7 @@ class Runtime:
     bms: BmsScheduler
     health: Health
     archiv: ArchivScheduler
+    hinweise: Hinweise | None = None
 
 
 class Poller:

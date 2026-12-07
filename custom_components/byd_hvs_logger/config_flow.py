@@ -1,4 +1,5 @@
-"""Einrichtung: eine Instanz, optional gleich das Abfrageintervall."""
+"""Einrichtung: eine Instanz, optional gleich das Abfrageintervall. Ab 0.8.0 zeigen beide Dialoge die Prüfung
+„gefunden / fehlt“ (pruefung.py) – nur gelesen, als ✓ / ✗ / – vor festen Zeilen aus den Übersetzungen."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.selector import (EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
                                             SelectSelectorMode, TextSelector)
 
+from . import pruefung
 from .const import (ARCHIV_SOURCES, BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_ARCHIV_SOURCE, CONF_BMS, CONF_BMS_SOURCE,
                     CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN)
 
@@ -54,22 +56,29 @@ class BydHvsLoggerConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 return self.async_create_entry(title="BYD HVS/HVM Logger", data={},
                                                options={CONF_POLL: user_input[CONF_POLL], CONF_BMS: user_input[CONF_BMS]})
-        return self.async_show_form(step_id="user", data_schema=_schema(0, BMS_DEFAULT), errors=errors)
+        return self.async_show_form(step_id="user", data_schema=_schema(0, BMS_DEFAULT), errors=errors,
+                                    description_placeholders={**pruefung.zeichen(pruefung.pruefen(self.hass)),
+                                                              **pruefung.links(self.hass)})
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
-        return BydHvsLoggerOptionsFlow()
+        return BydHvsLoggerOptionsFlow(config_entry)
 
 
 class BydHvsLoggerOptionsFlow(OptionsFlow):
     """Abfrageintervall, BMS-Log und Tagesarchiv einstellen (Abfrageintervall auch über die Karte bzw. die Zahl-Entität)."""
 
+    def __init__(self, entry: ConfigEntry) -> None:
+        # eigener Name: `self.config_entry` stellt Home Assistant erst ab 2024.12 selbst bereit (2024.11 kennt es nicht)
+        self._entry = entry
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
-        ph: dict[str, str] = {"ein": "–", "eout": "–", "falsch": "–", "tage": "0", "fehler": ""}
-        o = self.config_entry.options
-        rt = getattr(self.config_entry, "runtime_data", None)
+        ph: dict[str, str] = {"ein": "–", "eout": "–", "falsch": "–", "tage": "0", "fehler": "",
+                              **pruefung.zeichen(pruefung.pruefen(self.hass)), **pruefung.links(self.hass)}
+        o = self._entry.options
+        rt = getattr(self._entry, "runtime_data", None)
         if user_input is not None:
             errors = _check(user_input[CONF_POLL])
             ein, eout = user_input.get(CONF_ENERGY_IN), user_input.get(CONF_ENERGY_OUT)

@@ -48,3 +48,17 @@ CONF_ENERGY_OUT = "akku_energie_entladen"
 # Integration das Archiv schreibt; bisher nur HVS mit einem Turm.
 CONF_LOGS_DIR = "tageslogs_ordner"
 BYD_PREFIX = "byd"  # Anfang der Entitäts-IDs von byd_hvs, wie im Archiv
+
+# Links aus den Hinweisen und Dialogen (ab 0.8.0). Sie gehen als Platzhalter in die Texte, nicht in die Übersetzungen;
+# die Sprungziele prüft tools/doku_links.py des Projekts mit. Sprache: die von Home Assistant (Deutsch, sonst Englisch).
+LINK_BYD = "/config/integrations/integration/byd_hvs"  # Seite von byd_hvs unter Geräte & Dienste
+LINKS = {
+    "de": {
+        "l_schritt2": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger/blob/main/docs/anleitung.md#2-integration-byd_hvs-einrichten",
+        "l_hilfe": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger/blob/main/docs/anleitung.md#wenn-etwas-nicht-klappt",
+    },
+    "en": {
+        "l_schritt2": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger/blob/main/docs/guide.md#2-set-up-the-byd_hvs-integration",
+        "l_hilfe": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger/blob/main/docs/guide.md#troubleshooting",
+    },
+}

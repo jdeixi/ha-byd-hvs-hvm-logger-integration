@@ -1,0 +1,170 @@
+"""Diagnose zum Herunterladen (ab 0.8.0): Einstellungen → Geräte & Dienste → BYD HVS/HVM Logger → ⋮ →
+„Diagnosedaten herunterladen“.
+
+Die Datei ist dafür gedacht, sie in einem Forum oder einem GitHub-Issue anzuhängen. Deshalb steht nichts Persönliches
+drin: keine Seriennummer, keine Adresse des Akkus, kein Ordner, keine Namen von Automationen, kein Inhalt von
+Text-Helfern. Meldungen in freiem Text werden vorher bereinigt (``_sauber``); von den gewählten Energiezählern steht
+die Entitäts-ID drin, lange Ziffernfolgen (mögliche Seriennummer des Wechselrichters) sind entfernt.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import __version__ as HA_VERSION
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.loader import async_get_integration
+
+from . import pruefung
+from .const import (ARCHIV_SERVICE, BMS_DB_OLD, BMS_DEFAULT, BMS_SERVICE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
+                    CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DOMAIN)
+
+# zweites Netz, falls so ein Schlüssel doch einmal in die Daten gerät
+_SCHWAERZEN = {CONF_LOGS_DIR, "host", "ip_address", "port", "serial", "serial_number", "seriennummer", "title", "unique_id"}
+
+_IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
+_SERIE = re.compile(r"\b[A-Z0-9]{14,}\b")
+_PFAD = re.compile(r"(?<![\w.])/(?:[\w.@-]+/)+[\w.@-]*")  # mindestens zwei Ebenen: /share/x, /config/y.db
+_HELFER = re.compile(r"^(input_select|input_boolean|input_number|input_datetime|input_text|timer)\.akku_\w+$")
+_PAKET_AUTO = re.compile(r"^automation\.(akku|byd)_\w+$")
+_PAKET_BP = re.compile(r"(^|/)((fronius_|byd_)?akku_\w+)\.yaml$")
+# Sensoren von byd_hvs, deren Wert bei der Fehlersuche hilft und nichts über die Anlage verrät
+_BYD_WERTE = ("towers", "modules", "battery_type_string", "bmu_firmware", "bms_firmware", "inverter_type", "param_t")
+
+
+def _sauber(text: Any, weg: tuple[str, ...] = ()) -> Any:
+    """Freien Text bereinigen: bekannte Adressen und Ordner, IP-Adressen, Seriennummern, Pfade."""
+    if not isinstance(text, str):
+        return text
+    for w in sorted((w for w in weg if w), key=len, reverse=True):
+        text = text.replace(w, "…")
+    text = _IP.sub("<Adresse>", text)
+    text = _SERIE.sub("<Kennung>", text)
+    return _PFAD.sub("<Pfad>", text)
+
+
+def _kennung(entity_id: Any) -> Any:
+    """Entitäts-ID eines gewählten Zählers – ohne lange Ziffernfolgen."""
+    return re.sub(r"\d{6,}", "<Nr>", entity_id) if isinstance(entity_id, str) else entity_id
+
+
+def _zeit(dt) -> str | None:
+    return dt.isoformat(timespec="seconds") if dt else None
+
+
+async def _version(hass: HomeAssistant, domain: str) -> str | None:
+    try:
+        return str((await async_get_integration(hass, domain)).version or "") or None
+    except Exception:  # noqa: BLE001 – nicht installiert
+        return None
+
+
+def _byd(hass: HomeAssistant) -> dict[str, Any]:
+    """Was byd_hvs an Sensoren hat – Zahlen je Art und ein paar unverfängliche Werte."""
+    arten: dict[str, list[int]] = {}
+    werte: dict[str, str] = {}
+    for e in er.async_get(hass).entities.values():
+        if e.platform != BYD_DOMAIN or e.domain != "sensor":
+            continue
+        uid = re.sub(r"^byd_[^_]+_", "", str(e.unique_id or ""))  # ohne Seriennummer
+        art = re.sub(r"\d+", "#", uid)
+        z = arten.setdefault(art, [0, 0])
+        z[0] += 1
+        z[1] += 0 if e.disabled_by else 1
+        if uid in _BYD_WERTE and (st := hass.states.get(e.entity_id)) is not None:
+            werte[uid] = st.state
+    return {"arten": {k: f"{v[1]} von {v[0]} aktiv" for k, v in sorted(arten.items())}, "werte": werte}
+
+
+def _automationen(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Automationen des Pakets: aus einem Blueprint des Pakets oder mit dem üblichen Namen automation.akku_…"""
+    try:
+        from homeassistant.components.automation import blueprint_in_automation  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        blueprint_in_automation = None  # type: ignore[assignment]
+    out = []
+    for st in hass.states.async_all("automation"):
+        bp = None
+        if blueprint_in_automation is not None:
+            try:
+                bp = blueprint_in_automation(hass, st.entity_id)
+            except Exception:  # noqa: BLE001
+                bp = None
+        m = _PAKET_BP.search(bp or "")
+        eigen = bool(_PAKET_AUTO.match(st.entity_id))
+        if not m and not eigen:
+            continue
+        lt = st.attributes.get("last_triggered")
+        out.append({"blueprint": f"{m.group(2)}.yaml" if m else None,
+                    "entity_id": st.entity_id if eigen else "(eigener Name)", "zustand": st.state,
+                    "zuletzt_ausgeloest": lt.isoformat(timespec="seconds") if hasattr(lt, "isoformat") else (str(lt) if lt else None)})
+    return sorted(out, key=lambda a: (a["blueprint"] or "", a["entity_id"]))
+
+
+def _helfer(hass: HomeAssistant) -> dict[str, str]:
+    """Helfer des Pakets (…​.akku_…): Zustand; bei Text-Helfern nur, ob etwas drinsteht."""
+    out = {}
+    for st in hass.states.async_all():
+        if not _HELFER.match(st.entity_id):
+            continue
+        out[st.entity_id] = (f"Text, {len(st.state)} Zeichen" if st.entity_id.startswith("input_text.") else st.state)
+    return dict(sorted(out.items()))
+
+
+async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
+    """Versionen, Prüfung, Einstellungen (ohne Ordner), Zustand von BMS-Log und Tagesarchiv, Automationen und Helfer."""
+    rt = getattr(entry, "runtime_data", None)
+    o = entry.options
+    b = pruefung.pruefen(hass)
+    stehen = {k: ir.async_get(hass).async_get_issue(DOMAIN, k) for k in pruefung.HINWEISE}
+    weg: list[str] = [str(o.get(CONF_LOGS_DIR) or ""), hass.config.path("")]
+    if rt is not None and rt.bms is not None:
+        weg.append(str(rt.bms._bmu()[0] or ""))  # noqa: SLF001 – nur um die Adresse aus Meldungen zu entfernen
+    sauber = lambda t: _sauber(t, tuple(weg))  # noqa: E731
+    data: dict[str, Any] = {
+        "versionen": {"byd_hvs_logger": await _version(hass, DOMAIN), "byd_hvs": await _version(hass, BYD_DOMAIN),
+                      "home_assistant": HA_VERSION, "sprache": hass.config.language},
+        "pruefung": b.as_dict(),
+        "hinweise": {"gemeldet": sorted(k for k, i in stehen.items() if i is not None and i.active),
+                     "ignoriert": sorted(k for k, i in stehen.items() if i is not None and i.active and i.dismissed_version),
+                     "nach_pruefung": sorted(pruefung.hinweise(b))},
+        "einstellungen": {
+            CONF_POLL: o.get(CONF_POLL, 0), CONF_BMS: o.get(CONF_BMS, BMS_DEFAULT),
+            CONF_BMS_SOURCE: o.get(CONF_BMS_SOURCE), CONF_ARCHIV_SOURCE: o.get(CONF_ARCHIV_SOURCE),
+            CONF_ENERGY_IN: _kennung(o.get(CONF_ENERGY_IN)), CONF_ENERGY_OUT: _kennung(o.get(CONF_ENERGY_OUT)),
+            "tageslogs": bool(o.get(CONF_LOGS_DIR)),
+        },
+        "automationen": _automationen(hass),
+        "helfer": _helfer(hass),
+        "aktionen_des_pakets": {".".join(BMS_SERVICE): hass.services.has_service(*BMS_SERVICE),
+                                ".".join(ARCHIV_SERVICE): hass.services.has_service(*ARCHIV_SERVICE)},
+    }
+    if rt is not None:
+        bms, ar, hl = rt.bms, rt.archiv, rt.health
+        if bms is not None:
+            s = bms.summary or {}
+            data["bmslog"] = {
+                "quelle": bms.source, "alle_h": bms.hours, "zuletzt": _zeit(bms.last), "liest_gerade": bms.reading,
+                "ergebnis": sauber(bms.result), "kann_nicht": sauber(bms.cannot_run()),
+                "datenbank": "vom Paket-Skript" if bms.db_path == hass.config.path(BMS_DB_OLD) else "eigene",
+                "zusammenfassung": sorted(s) if isinstance(s, dict) else None,
+            }
+        if ar is not None:
+            data["tagesarchiv"] = {
+                "quelle": ar.source, "zuletzt": _zeit(ar.last), "ok": ar.ok, "schreibt_gerade": ar.writing,
+                "ergebnis": sauber(ar.result), "kann_nicht": sauber(ar.cannot_run()),
+                "zaehler_gesetzt": ar.energy is not None, "tageslogs": ar.logs_dir is not None,
+                "tageslogs_kann_nicht": sauber(ar.logs_cannot()) if ar.logs_dir else None,
+                "tageslogs_heute": sauber(ar.logs_today),
+            }
+        if hl is not None:
+            data["archiv_stand"] = {k: sauber(v) for k, v in (hl.info or {}).items() if k != "geaendert"} or None
+            data["fruehwarnung"] = {"schwaechstes_modul": hl.weakest is not None, "kapazitaet": hl.capacity is not None}
+    data = async_redact_data(data, _SCHWAERZEN)
+    # erst danach: die Arten heißen wie die Sensoren (auch „serial_number“) und sind nur Zahlen
+    data["byd_hvs"] = _byd(hass)
+    return data

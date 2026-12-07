@@ -17,6 +17,7 @@ Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https:
 | **Tageslogs** im Format des BYD-Loggers (ab 0.7.0, optional) | derselbe Nachtlauf schreibt den Vortag zusätzlich mit **jeder Abfrage** (etwa alle 20 s) als `JJJJMMTT_BATT.log`, `…_BYD_BMS1.log`, `…_BYD_BMS1_SEC.log` und `…_BYD_BMS1_HA.log` in einen Ordner deiner Wahl, z. B. eine eingebundene Freigabe. So bleibt der feine Verlauf, den HA nach etwa 10 Tagen löscht. Knopf „Tageslogs von heute schreiben“. Standard: aus. |
 | **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; Adresse aus byd_hvs) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
 | **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. |
+| **Sagt, was fehlt** (ab 0.8.0) | Hinweise unter **Einstellungen → Reparaturen**, wenn byd_hvs nicht eingerichtet ist, die Modul-Sensoren fehlen oder der Balancing-Sensor deaktiviert ist – jeweils mit dem Weg zur Lösung. Dieselbe Prüfung steht im Einrichtungsdialog und unter „Konfigurieren“. Dazu eine **Diagnose zum Herunterladen** für Forum oder GitHub, ohne persönliche Daten. Die Integration ändert dabei nichts. |
 
 Früher lagen Archiv und BMS-Ereignisliste unter `/config/www` – dort ist alles **ohne Anmeldung** abrufbar. Diese
 Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch keine Skripte des Kartenpakets mehr.
@@ -29,7 +30,9 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
    nicht, Home Assistant einmal neu starten. Vor Home Assistant 2026.11: HACS → ⋮ → **Benutzerdefinierte Repositories** →
    dieselbe Adresse, Typ **Integration** → herunterladen → Home Assistant neu starten.
 2. Einstellungen → Geräte & Dienste → **Integration hinzufügen** → „BYD HVS/HVM Logger“ → Abfrageintervall wählen
-   (0 = aus). Es gibt nur eine Instanz.
+   (0 = aus). Es gibt nur eine Instanz. Mit einem Klick:
+   [↗ Einrichtung starten](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger).
+   Der Dialog zeigt ab 0.8.0 gleich, was gefunden wurde und was fehlt (siehe [Sagt, was fehlt](#sagt-was-fehlt-ab-080)).
 3. Wer schon ein Archiv bzw. eine BMS-Ereignisliste unter `/config/www` hatte: verschieben –
    `/config/www/akku-archiv/*` → `/config/byd_hvs_logger/archiv/`,
    `/config/www/byd-bmslog/ereignisse.json` → `/config/byd_hvs_logger/bmslog/ereignisse.json` – und in den Paketdateien
@@ -174,6 +177,35 @@ Wechselrichters sind genauer.
 Die ersten beiden liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (nachts geschrieben; ältere Tage
 werden nachgerechnet), den dritten aus der Zusammenfassung des BMS-Logs.
 
+## Sagt, was fehlt (ab 0.8.0)
+
+Die Integration prüft, ob alles da ist, was Karten, Tagesarchiv und BMS-Log brauchen. Sie liest dafür nur und ändert
+nichts.
+
+- **Hinweise unter Einstellungen → Reparaturen.** Drei Fälle, die sie sicher erkennt:
+
+  | Hinweis | Folge | Lösung |
+  |---|---|---|
+  | **byd_hvs ist nicht eingerichtet** (oder deaktiviert) | keine Zelldaten, leeres Tagesarchiv, kein eigenes Lesen des BMS-Logs | byd_hvs installieren und hinzufügen |
+  | **Modul-Sensoren fehlen** | die Karte „Akku-Zellen“ zeigt keine Zellen, das Tagesarchiv bleibt leer | in byd_hvs „Module zusammenfassen“ (aggregate_modules) einschalten |
+  | **Balancing-Sensor ist deaktiviert** (bei byd_hvs ab Werk so) | Karten und Archiv zeigen nicht, welche Zellen ausgeglichen werden | in byd_hvs den Sensor „Balancing Status“ aktivieren, je Turm einer – oder den Hinweis ignorieren |
+
+  Jeder Hinweis nennt den Weg und verschwindet **von selbst**, sobald die Ursache weg ist – ohne Neustart.
+  Wer einen Hinweis nicht braucht, klickt darin auf **Ignorieren**; das bleibt so, auch nach einem Neustart.
+- **Kein Fehlalarm:** Geprüft wird erst 2 Minuten nach dem Start von Home Assistant, und ein Befund muss eine Minute
+  später noch gelten. Ist der Akku gerade nicht erreichbar, behauptet die Integration nicht, dass Sensoren fehlen.
+- **Prüfung in den Dialogen:** Beim Einrichten und unter „Konfigurieren“ steht dieselbe Liste: byd_hvs eingerichtet,
+  liefert Werte, Modul-Sensoren, Balancing-Sensor, HA-Datenbank SQLite. ✓ gefunden, ✗ fehlt, – noch nicht prüfbar.
+  Einrichten geht auch mit ✗.
+- **Diagnose zum Herunterladen:** Einstellungen → Geräte & Dienste → BYD HVS/HVM Logger → ⋮ →
+  **Diagnosedaten herunterladen**. Drin stehen: Versionen (diese Integration, byd_hvs, Home Assistant), das Ergebnis der Prüfung, die
+  Einstellungen, welche Arten von byd_hvs-Sensoren es gibt, der Zustand von BMS-Log und Tagesarchiv mit der letzten
+  Meldung, die Automationen des Pakets (ein/aus, zuletzt ausgelöst) und die Helfer `…akku_…` mit ihrem Zustand.
+  **Nicht drin:** Seriennummer, Adresse des Akkus, der Ordner der Tageslogs, Namen eigener Automationen, der Inhalt von
+  Text-Helfern. Die Datei kannst du so an einen Forenbeitrag oder ein GitHub-Issue hängen.
+- **Was sie (noch) nicht meldet:** veraltete oder doppelt geladene Karten, ältere Blueprints und fehlende Helfer. Das
+  sieht die Integration nicht sicher; die Karten zeigen fehlende Helfer selbst.
+
 ## Technisches
 
 - Zugriff: `GET /api/byd_hvs_logger/archiv/<index|JJJJMMTT>.json` und `GET /api/byd_hvs_logger/bmslog`, beide mit
@@ -247,12 +279,24 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   logger: ~20 s instead of ~11 s, balancing words 11 and 12 are 0, FWA = FWB. The header line contains the battery's
   serial number: do not share the files publicly. HVS with one tower only so far; only when the integration writes the
   archive. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
+- **Tells you what is missing** (from 0.8.0): notices under **Settings → Repairs** when byd_hvs is not set up, when the
+  module sensors are missing ("Aggregate modules" is off in byd_hvs) or when the balancing sensor is disabled (the
+  byd_hvs default). Each notice says how to fix it and disappears by itself, without a restart; a notice you
+  **ignore** stays ignored, across restarts too. No false alarms: the first check runs 2 minutes after Home Assistant
+  has started, a finding must still hold a minute later, and while the battery cannot be reached nothing is claimed
+  about missing sensors. The setup dialog and "Configure" show the same
+  check (✓ found, ✗ missing, – cannot be checked yet). **Download diagnostics** (⋮ on the integration page) gives a
+  file for a forum post or GitHub issue: versions, the check result, settings, the kinds of byd_hvs sensors, the state
+  of BMS log and daily archive, the package's automations and `…akku_…` helpers. It contains no serial number, no
+  battery address, no daily-log folder, no names of your own automations and no content of text helpers. The
+  integration only reads; it never changes anything.
 - **Daily archive** for "Play back a day" and the **BMS event log** are served from `/config/byd_hvs_logger/` **only to
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`
   any more, where it would be public.
 
 Install: Settings → Marketplace → **Add from link** → this URL → **Add** → open it in the list → **Install** (asks you to
 connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger" (if it is not offered
-there, restart Home Assistant once). Before Home
+there, restart Home Assistant once; one click:
+[↗ start setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)). Before Home
 Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. Requires Home Assistant 2024.11 or newer; the daily archive needs the default
 SQLite database (MariaDB/PostgreSQL are not supported). License: MIT.
