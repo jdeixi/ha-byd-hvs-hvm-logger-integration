@@ -509,7 +509,8 @@ class ArchivScheduler(_Listeners):
     async def async_check_logs(self, folder: str) -> str | None:
         """Ordner und Akku für die Tageslogs prüfen (Optionen-Dialog): None = in Ordnung, sonst der Grund."""
         if not os.path.isabs(folder):
-            return "Bitte einen vollständigen Pfad angeben, z. B. /share/akkulogs oder /config/byd_hvs_logger/tage."
+            return ("Bitte einen vollständigen Pfad eintippen, der mit / beginnt – z. B. /share/akkulogs (Home Assistant OS), "
+                    "/media/akkulogs/byd (Home Assistant Container: Pfad im Container) oder /config/byd_hvs_logger/tage.")
         typ, towers = self.hass.states.get(f"sensor.{BYD_PREFIX}_battery_type"), self.hass.states.get(f"sensor.{BYD_PREFIX}_towers")
         if typ is not None and typ.state not in ("unknown", "unavailable", "") and typ.state.upper() != "HVS":
             return f"Das Format des BYD-Loggers gibt es bisher nur für HVS (hier {typ.state})."

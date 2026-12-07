@@ -84,13 +84,22 @@ Dateien weg, aufgebaut wie die Tageslogs des „BYD-Logger mit Ladeleistungsbegr
 Logs einer HVS 12,8). Der BYD-Logger lädt sie über „Logdatei laden“ → `JJJJMMTT_BATT.log` (getestet mit einem Tag einer
 HVS 12,8).
 
-- **Einschalten:** Konfigurieren → „Tageslogs – Ordner“ → vollständiger Pfad. Leer = aus. Gilt, wenn die Integration
-  das Archiv schreibt.
-- **Ordner:** Es muss ihn schon geben. Am besten eine in HA eingebundene Freigabe (Einstellungen → System → Speicher →
-  Netzwerkspeicher hinzufügen, Verwendung „Freigabe“ → `/share/<Name>`). Nur `/config/byd_hvs_logger/tage` (oder ein
-  anderer Ordner unter `/config/byd_hvs_logger/`) wird von selbst angelegt; das landet aber in jeder HA-Sicherung (rund
-  6 MB je Tag, 2,2 GB im Jahr). Unter `/config/www` schreibt die Integration nicht, dort wäre alles ohne Anmeldung
-  abrufbar. Beim Speichern prüft der Dialog, ob der Ordner da und beschreibbar ist.
+- **Voraussetzung:** bisher nur **HVS mit einem Turm**. Bei HVM oder mehreren Türmen lehnt der Dialog den Ordner ab.
+- **Einschalten:** Konfigurieren → „Tageslogs – Ordner“ → den vollständigen Pfad **eintippen** (ein Textfeld, keine
+  Auswahl). Leer = aus. Gilt, wenn die Integration das Archiv schreibt.
+- **Ordner:** Es muss ihn schon geben.
+  - **Home Assistant OS:** am besten eine in HA eingebundene Freigabe (Einstellungen → System → Speicher →
+    Netzwerkspeicher hinzufügen, Verwendung „Freigabe“ → `/share/<Name>`).
+  - **Home Assistant Container (Docker):** Den Menüpunkt „Netzwerkspeicher“ gibt es dort nicht. Die Freigabe am
+    Rechner einhängen, den Ordner dem Container als Volume geben (z. B. `/mnt/nas/akkulogs:/media/akkulogs`) und den
+    Pfad **aus Sicht des Containers** eintragen. Nimm dabei einen **Unterordner** der Freigabe, z. B.
+    `/media/akkulogs/byd`: Ist die Freigabe einmal nicht verbunden, fehlt auch der Unterordner, und die Integration
+    schreibt nichts, statt die Platte des Rechners zu füllen. (Home Assistant Core: der Pfad am Rechner selbst.)
+  - **Ohne Netzwerkspeicher:** Nur `/config/byd_hvs_logger/tage` (oder ein anderer Ordner unter
+    `/config/byd_hvs_logger/`) wird von selbst angelegt; das landet aber in jeder HA-Sicherung (rund 6 MB je Tag,
+    2,2 GB im Jahr).
+  - Unter `/config/www` schreibt die Integration nicht, dort wäre alles ohne Anmeldung abrufbar. Beim Speichern prüft
+    der Dialog, ob der Ordner da und beschreibbar ist.
 - **Dateien je Tag:** `JJJJMMTT_BATT.log` (nennt die beiden Datendateien), `JJJJMMTT_BYD_BMS1.log` (Ladestand mit
   Kommastelle, Leistung, Spannung, Strom, Temperatur min/max, Zell-Kennzahlen, Modul-Mittel, jede Zelle),
   `JJJJMMTT_BYD_BMS1_SEC.log` (Ausgangsspannung, Zählerstände geladen/entladen, Ausgleich je Zelle). Dazu
@@ -107,6 +116,8 @@ HVS 12,8).
   geschrieben: HA kann dann einen leeren Ordner gleichen Namens auf der eigenen Platte zurücklassen, und mit Dateien
   darin könnte HA die Freigabe erst wieder einhängen, wenn er leer ist. Hast du den Netzwerkspeicher absichtlich entfernt,
   trag einen anderen Ordner ein.
+  Mit Home Assistant Container erkennt die Integration eine fehlende Freigabe so nicht (ein Volume gilt im Container
+  immer als eingehängt) – darum dort der Unterordner.
 - **Vorhandene Dateien** aus anderer Quelle (z. B. vom BYD-Logger selbst) werden nie überschrieben; der Tag wird
   ausgelassen und im Ergebnis genannt. Was sie selbst geschrieben hat, merkt sich die Integration in
   `/config/byd_hvs_logger/archiv/tageslogs.json`. Diese Datei nicht löschen: Ohne sie gelten auch die eigenen Dateien
@@ -325,8 +336,12 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   "Integration" is enough: the package automation (package 1.9.0 or later) sees `archiv_quelle: intern` and does
   nothing; then `/config/scripts/akku_archiv.py` and `/config/packages/akku_archiv.yaml` can go (restart HA). An older
   `akku_archiv.yaml` (up to package 1.8.0) does not check this – remove or replace it when switching.
-- **Daily logs in the BYD-Logger format** (from 0.7.0, optional, default off): option "Daily logs – folder" (full
-  path; the folder must exist, e.g. a network share mounted in HA under `/share/<name>`; only a folder below
+- **Daily logs in the BYD-Logger format** (from 0.7.0, optional, default off; HVS with one tower only so far):
+  option "Daily logs – folder" (type the full path; the folder must exist, e.g. a network share mounted in HA under
+  `/share/<name>`; with Home Assistant Container (Docker) mount the share on the host, pass the folder to the
+  container as a volume, e.g. `/mnt/nas/akkulogs:/media/akkulogs`, and enter a subfolder as the container sees it,
+  e.g. `/media/akkulogs/byd` – if the share is not connected, the subfolder is missing and nothing is written;
+  only a folder below
   `/config/byd_hvs_logger/` is created automatically, nothing is written below `/config/www`). The same nightly run
   then also writes the previous day with **every poll** (about every 20 s) as `YYYYMMDD_BATT.log`,
   `YYYYMMDD_BYD_BMS1.log` and `YYYYMMDD_BYD_BMS1_SEC.log`, built like the day logs of the "BYD-Logger mit
@@ -337,7 +352,8 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   now. Files from another source are never overwritten (the integration remembers its own in
   `/config/byd_hvs_logger/archiv/tageslogs.json`; do not delete that file). If the folder cannot be reached, the
   notification "Battery daily archive failed" names the reason and the run is retried hourly; if the folder was on a
-  mounted network storage last time and that storage is not mounted now, nothing is written. Differences to the
+  mounted network storage last time and that storage is not mounted now, nothing is written (inside a container this
+  cannot be detected – hence the subfolder there). Differences to the
   logger: ~20 s instead of ~11 s, balancing words 11 and 12 are 0, FWA = FWB. Up to 0.8.0 the bits of each balancing
   word in `…_BYD_BMS1_SEC.log` were mirrored (within each group of 16 cells); 0.8.1 writes the registers as the logger
   does and rewrites days already written once, as far as Home Assistant still has their full history. The header line contains the battery's
