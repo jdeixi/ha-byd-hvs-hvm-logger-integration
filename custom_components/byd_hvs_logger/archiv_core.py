@@ -42,7 +42,7 @@ def _sleep(seconds):
     if STOP.wait(seconds):
         raise SystemExit("abgebrochen (Integration entladen oder Home Assistant fährt herunter)")
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 DEFAULT_OUT, DEFAULT_DB = "/config/byd_hvs_logger/archiv", "/config/home-assistant_v2.db"
 LOCK = ".akku_archiv.lock"      # Sperrdatei im Archivordner (Skript und Begleit-Integration)
 LOCK_MAX_S = 3600               # ältere Sperrdatei gilt als Rest eines abgebrochenen Laufs
@@ -130,12 +130,28 @@ def module_summary(o):
 
 
 def _bits(h):
-    """Ausgleich als Hex wie byd_hvs (Zeichen 0 = Zellen 1–4, höchstes Bit = niedrigste Zelle) → 0/1 je Zelle."""
+    """Ausgleich als Hex wie byd_hvs (16-Bit-Worte, höchstes Byte zuerst; Bit b des Worts w = Zelle 16·w + b + 1)
+    → 0/1 je Zelle. Bis 1.6.0 von links gelesen („Zeichen 0 = Zellen 1–4“): je 16 Zellen gespiegelt. Für die Summen je
+    Modul (bm/bn) war das gleich, solange ein Modul 16 oder 32 Zellen hat."""
     out = []
-    for ch in h:
-        v = int(ch, 16)
-        out += [(v >> 3) & 1, (v >> 2) & 1, (v >> 1) & 1, v & 1]
+    for i in range(0, len(h), 4):
+        v = int(h[i:i + 4].ljust(4, "0"), 16)
+        out += [(v >> b) & 1 for b in range(16)]
     return out
+
+
+def bal_flip(h):
+    """Ausgleich aus der alten Schreibweise importierter Logger-Tage (Zeichen 0 = Zellen 1–4, höchstes Bit = niedrigste
+    Zelle) in die von byd_hvs: je 16 Bit die Reihenfolge umdrehen; mehrere Türme („|“) einzeln. Zweimal = unverändert.
+    Was kein Hex ist, bleibt, wie es ist."""
+    out = []
+    for part in str(h or "").split("|"):
+        try:
+            out.append("".join("%04x" % int(format(int(part[i:i + 4].ljust(4, "0"), 16), "016b")[::-1], 2)
+                               for i in range(0, len(part), 4)))
+        except ValueError:
+            out.append(part)
+    return "|".join(out)
 
 
 def day_metrics(o, ch=None):
@@ -584,6 +600,9 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
         o["towers"] = meta
     src = ["ha"]
     keep = []
+    # War der Tag bisher nur importiert (Logger-Dateien, src ohne „ha“), steht sein Ausgleich in der alten Schreibweise:
+    # beim Behalten umrechnen, damit in einer Datei nur die von byd_hvs steht (ab 1.6.1)
+    legacy = "ha" not in str((idx.get(d.isoformat()) or {}).get("src") or "")
     # Logger-Werte vor dem ersten HA-Wert behalten – nur bei gleichem Aufbau (Zellzahl, Format)
     if old and old.get("dt") and old.get("cells") == ncells and old.get("v", 1) == o["v"]:
         for i, dt in enumerate(old["dt"]):
@@ -591,6 +610,8 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
             if t < first - STEP:
                 x = {k: old[k][i] for k in ("soc", "p", "u", "tmin", "tmax", "lo", "cv", "bal")}
                 x["t"] = t
+                if legacy and x["bal"]:
+                    x["bal"] = bal_flip(x["bal"])
                 keep.append(x)
         if keep:
             src = ["logger", "ha"]
@@ -636,6 +657,8 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
 LOGS_LEDGER = "tageslogs.json"  # Merkliste im Archivordner: welche Logger-Dateien dieses Skript geschrieben hat
 LOGS_GAP = 4.0                  # Zeitstempel bis 4 s nach dem ersten einer Abfrage gehören zur selben Abfrage
 LOGS_KEEP = 60                  # so viele Tage je Zielordner in der Merkliste behalten
+LOGS_REV = 2                    # Stand der Dateien (Merkliste "r"): 2 = Ausgleichs-Worte richtig herum (ab 1.6.1); Tage
+                                # mit älterem Stand schreibt der nächste Lauf neu, solange HA den Verlauf noch hat
 LOGS_BUDGET = 35.0              # Skript: danach keinen weiteren Tag beginnen (shell_command bricht nach 60 s ab)
 LOGS_BAD = ("unavailable", "unknown", "", None)
 # Spalte → Sensor von byd_hvs ({t} = Turm). Fehlt einer dieser Werte, gibt es zu dem Zeitpunkt keine Zeile.
@@ -665,17 +688,14 @@ def logs_entities(prefix="byd", t=1):
 
 
 def logs_bal_words(hexs, n_words=12):
-    """Ausgleich von byd_hvs (Hex: Zeichen 0 = Zellen 1–4, höchstes Bit = niedrigste Zelle) → Worte des BYD-Loggers:
-    Wort w, Bit b (niedrigstes zuerst) = Zelle w·16 + b + 1. Die Worte 11 und 12 (Merker) kennt HA nicht: 0."""
+    """Ausgleich von byd_hvs (Hex: 16-Bit-Worte, höchstes Byte zuerst) → Worte des BYD-Loggers. Es sind dieselben
+    Register: Wort w = die Zeichen 4w…4w+3 als Zahl; Bit b (niedrigstes zuerst) = Zelle w·16 + b + 1. Die Worte 11 und 12
+    (Merker) kennt HA nicht: 0. Bis 1.6.0 wurde das Hex von links gelesen – die Bits jedes Worts standen gespiegelt in
+    den Tageslogs (LOGS_REV 2 schreibt solche Tage neu)."""
     words = [0] * n_words
     if isinstance(hexs, str) and hexs and all(c in "0123456789abcdefABCDEF" for c in hexs):
-        cell = 0
-        for ch in hexs:
-            v = int(ch, 16)
-            for bit in (3, 2, 1, 0):
-                if (v >> bit) & 1 and cell // 16 < n_words:
-                    words[cell // 16] |= 1 << (cell % 16)
-                cell += 1
+        for w in range(min(n_words, (len(hexs) + 3) // 4)):
+            words[w] = int(hexs[4 * w:4 * w + 4].ljust(4, "0"), 16)
     return words
 
 
@@ -818,7 +838,8 @@ def logs_load(con, prefix, t, eids, a, b, live=None, carry=None):
 
 
 def _logs_ledger(out):
-    """Merkliste lesen: {"v": 1, "dirs": {Zielordner: {Tag: {"n", "ok", "t", "f": {Datei: Größe}, "p": im Gange}}},
+    """Merkliste lesen: {"v": 1, "dirs": {Zielordner: {Tag: {"n", "ok", "t", "f": {Datei: Größe}, "p": im Gange,
+    "r": Stand der Dateien (LOGS_REV; fehlt = 1)}}},
     "mnt": {Zielordner: Einhängepunkt beim letzten Schreiben}, "static": zuletzt bekannte Seriennummer/Firmware/Typ,
     "carry": Stand am Ende des letzten vollständigen Tags}.
     Nicht lesbar = leer: Dann gilt jede vorhandene Datei als fremd und bleibt, wie sie ist."""
@@ -902,7 +923,7 @@ def _logs_have(dirp, names, e):
         full = full and known[0].get(n) == size
     if not have:
         return "neu"
-    return "fertig" if full and e.get("ok") else "eigen"
+    return "fertig" if full and e.get("ok") and int(e.get("r") or 1) >= LOGS_REV else "eigen"
 
 
 def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget=None, extra=True):
@@ -927,9 +948,12 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
         key = d.strftime("%Y%m%d")
         names = ([f"{key}_BYD_BMS1.log", f"{key}_BYD_BMS1_SEC.log"] + ([f"{key}_BYD_BMS1_HA.log"] if extra else [])
                  + [f"{key}_BATT.log"])
-        st = _logs_have(dirp, names, ld.get(d.isoformat()))
+        e_old = ld.get(d.isoformat()) or {}
+        st = _logs_have(dirp, names, e_old)
         if st == "fertig":
             continue
+        # fertiger Tag mit älterem Stand der Dateien (Ausgleichs-Worte gespiegelt): neu schreiben, wenn HA ihn noch ganz hat
+        redo = st == "eigen" and bool(e_old.get("ok")) and int(e_old.get("r") or 1) < LOGS_REV
         if st == "fremd":
             notes.append(f"{d.isoformat()}: vorhandene Dateien stammen nicht von hier – nicht überschrieben")
             continue
@@ -946,6 +970,11 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
                 vals[k] = [(a - 1, static[k])]
         r = logger_day(d, mods, vals, a, b, extra=extra)
         dirty = True
+        if redo and r["n"] < int(e_old.get("n") or 0):
+            # HA hat den Tag nicht mehr ganz: Die vorhandenen Dateien sind vollständiger und bleiben
+            e_old["r"] = LOGS_REV
+            notes.append(f"{d.isoformat()}: Ausgleichs-Worte nicht korrigiert – HA hat den Verlauf dieses Tages nicht mehr ganz")
+            continue
         if d < today:
             led["carry"] = {"t": b, "v": {k: vals[k][-1][1] for k in ids if vals.get(k)}}
         typ = str(static.get("typ") or "").upper()
@@ -966,7 +995,7 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
         _logs_save(out, led)
         for name in r["files"]:
             os.replace(os.path.join(dirp, name + ".tmp"), os.path.join(dirp, name))
-        ld[d.isoformat()] = {"n": r["n"], "ok": d < today, "t": int(time.time()), "f": sizes}
+        ld[d.isoformat()] = {"n": r["n"], "ok": d < today, "t": int(time.time()), "f": sizes, "r": LOGS_REV}
         led.setdefault("mnt", {})[dirp] = _logs_mount(dirp)
         _logs_save(out, led)
         done.append(f"{d.isoformat()} ({r['n']} Zeilen{'' if d < today else ', bis jetzt'})")

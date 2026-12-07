@@ -114,6 +114,10 @@ HVS 12,8).
 - **Unterschiede zum BYD-Logger:** HA fragt etwa alle 20 s ab, der Logger alle ~11 s. Die Ausgleichs-Worte 11 und 12
   stehen auf 0, FWA und FWB sind gleich (HA kennt nur die aktive Firmware). Zeit ist Ortszeit ohne Zone wie beim
   Logger. In der Kopfzeile steht die Seriennummer des Akkus wie beim Logger: die Dateien nicht öffentlich teilen.
+- **Ausgleich je Zelle (korrigiert in 0.8.1):** Bis 0.8.0 standen in `…_BYD_BMS1_SEC.log` die Bits jedes
+  Ausgleichs-Worts gespiegelt (innerhalb von je 16 Zellen: Zelle 1 ↔ 16, 2 ↔ 15 …). Ab 0.8.1 stehen dort die Register,
+  wie der BYD-Logger sie schreibt. Schon geschriebene Tage schreibt der nächste Nachtlauf einmal neu, soweit Home
+  Assistant ihren Verlauf noch ganz hat (meist 10 Tage); ältere Dateien bleiben, wie sie sind.
 - **Grenzen:** bisher nur HVS mit einem Turm (für HVM/HVL und mehrere Türme fehlt eine Vorlage aus dem Logger), nur
   SQLite. Nötig sind diese Sensoren von byd_hvs: Leistung, Strom, Akku- und Ausgangsspannung, Temperatur min/max, vom
   Turm `soc_diagnosis`, `min_cell_voltage_mv`, `max_cell_voltage_mv`, `charge_total`, `discharge_total`.
@@ -276,7 +280,9 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   `/config/byd_hvs_logger/archiv/tageslogs.json`; do not delete that file). If the folder cannot be reached, the
   notification "Battery daily archive failed" names the reason and the run is retried hourly; if the folder was on a
   mounted network storage last time and that storage is not mounted now, nothing is written. Differences to the
-  logger: ~20 s instead of ~11 s, balancing words 11 and 12 are 0, FWA = FWB. The header line contains the battery's
+  logger: ~20 s instead of ~11 s, balancing words 11 and 12 are 0, FWA = FWB. Up to 0.8.0 the bits of each balancing
+  word in `…_BYD_BMS1_SEC.log` were mirrored (within each group of 16 cells); 0.8.1 writes the registers as the logger
+  does and rewrites days already written once, as far as Home Assistant still has their full history. The header line contains the battery's
   serial number: do not share the files publicly. HVS with one tower only so far; only when the integration writes the
   archive. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
 - **Tells you what is missing** (from 0.8.0): notices under **Settings → Repairs** when byd_hvs is not set up, when the
