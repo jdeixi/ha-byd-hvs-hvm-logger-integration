@@ -15,9 +15,10 @@ Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https:
 | **Abfrageintervall** | stößt byd_hvs im gewählten Abstand an (10–600 s) – über die Aktion „Entität aktualisieren“, **ohne die Einstellungen von byd_hvs zu ändern**. Einstellbar in der Karte („⏱ Abfrage“), über die Zahl-Entität „Abfrageintervall“ oder in den Optionen. 0 = aus, dann gilt das Intervall von byd_hvs. |
 | **Tagesarchiv** für „Tag abspielen“ | **schreibt das Archiv selbst** (ab 0.4.0): jede Nacht ab 00:20 den Vortag aus der HA-Datenbank, nach einem Neustart fehlende Tage der letzten 9 Tage – ohne Skript, YAML und Neustart. Knopf „Tagesarchiv jetzt schreiben“, Sensor **„Tagesarchiv“** (neuester Tag). Liefert die Tage aus `/config/byd_hvs_logger/archiv/` an die Karte – **nur mit Anmeldung**. Wer den Paketteil archiv (Skript) weiter nutzen will, stellt „Tagesarchiv schreiben durch“ auf „Skript“. |
 | **Tageslogs** im Format des BYD-Loggers (ab 0.7.0, optional) | derselbe Nachtlauf schreibt den Vortag zusätzlich mit **jeder Abfrage** (etwa alle 20 s) als `JJJJMMTT_BATT.log`, `…_BYD_BMS1.log`, `…_BYD_BMS1_SEC.log` und `…_BYD_BMS1_HA.log` in einen Ordner deiner Wahl, z. B. eine eingebundene Freigabe. So bleibt der feine Verlauf, den HA nach etwa 10 Tagen löscht. Knopf „Tageslogs von heute schreiben“. Standard: aus. |
-| **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; Adresse aus byd_hvs) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
+| **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; die Adresse des Akkus steht ab 0.9.0 in den eigenen Einstellungen, byd_hvs liefert den Vorschlag) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
 | **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. |
-| **Sagt, was fehlt** (ab 0.8.0) | Hinweise unter **Einstellungen → Reparaturen**, wenn byd_hvs nicht eingerichtet ist, die Modul-Sensoren fehlen oder der Balancing-Sensor deaktiviert ist – jeweils mit dem Weg zur Lösung. Dieselbe Prüfung steht im Einrichtungsdialog und unter „Konfigurieren“. Dazu eine **Diagnose zum Herunterladen** für Forum oder GitHub, ohne persönliche Daten. Die Integration ändert dabei nichts. |
+| **Kennzahl-Sensoren** (ab 0.9.0) | vier Sensoren über alle Zellen: **Zellen-Spreizung**, **Abweichung der schwächsten Zelle**, **tiefste** und **höchste Zellspannung** – unter den festen Entitäts-IDs, die Karten und Blueprints des Pakets erwarten (`sensor.akku_zellen_spreizung` …). Das YAML-Paket `byd_akku_zellen.yaml` und die vier Template-Helfer braucht es damit nicht mehr. Wer sie schon hat, behält sie: Die Integration legt nichts doppelt an. |
+| **Sagt, was fehlt** (ab 0.8.0) | Hinweise unter **Einstellungen → Reparaturen**, wenn byd_hvs nicht eingerichtet ist, die Modul-Sensoren fehlen, der Balancing-Sensor deaktiviert ist oder (ab 0.9.0) die Adresse des Akkus fehlt bzw. Kennzahl-Sensoren verwaist sind – jeweils mit dem Weg zur Lösung. Dieselbe Prüfung steht im Einrichtungsdialog und unter „Konfigurieren“. Dazu eine **Diagnose zum Herunterladen** für Forum oder GitHub, ohne persönliche Daten. Die Integration ändert dabei nichts. |
 
 Früher lagen Archiv und BMS-Ereignisliste unter `/config/www` – dort ist alles **ohne Anmeldung** abrufbar. Diese
 Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch keine Skripte des Kartenpakets mehr.
@@ -33,6 +34,8 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
    (0 = aus). Es gibt nur eine Instanz. Mit einem Klick:
    [↗ Einrichtung starten](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger).
    Der Dialog zeigt ab 0.8.0 gleich, was gefunden wurde und was fehlt (siehe [Sagt, was fehlt](#sagt-was-fehlt-ab-080)).
+   Ab 0.9.0 fragt er auch die **Adresse des Akkus** ab (für das BMS-Log). Ist byd_hvs schon eingerichtet, steht
+   dessen Adresse als Vorschlag da – einfach bestätigen.
 3. Wer schon ein Archiv bzw. eine BMS-Ereignisliste unter `/config/www` hatte: verschieben –
    `/config/www/akku-archiv/*` → `/config/byd_hvs_logger/archiv/`,
    `/config/www/byd-bmslog/ereignisse.json` → `/config/byd_hvs_logger/bmslog/ereignisse.json` – und in den Paketdateien
@@ -40,7 +43,7 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
 
 Voraussetzung: Home Assistant 2024.11 oder neuer; für das Tagesarchiv die Standard-Datenbank SQLite (MariaDB/PostgreSQL
 werden nicht unterstützt). Nichts wird nach außen geschickt; die Integration spricht nur mit dem Akku (Adresse aus
-byd_hvs, Port 8080), liest die HA-Datenbank nur (Tagesarchiv) und schreibt nur in `/config/byd_hvs_logger/` bzw. in die
+den eigenen Einstellungen, Port 8080), liest die HA-Datenbank nur (Tagesarchiv) und schreibt nur in `/config/byd_hvs_logger/` bzw. in die
 BMS-Log-Datenbank und, wenn du ihn einträgst, in den Ordner für die Tageslogs.
 
 ## Tagesarchiv (ab 0.4.0)
@@ -148,6 +151,14 @@ Wechselrichters sind genauer.
   „Integration“ = sie liest selbst, „Skript“ = sie stößt wie bisher `shell_command.byd_bmslog_lesen` des Paketteils bmslog
   an. Ohne Einstellung bleibt es beim Skript, solange es dessen Aktion gibt – sonst liest die Integration. Es liest nie
   beides: Läuft gerade das Skript, überspringt die Integration ihren Lauf (Sperrdatei).
+- **Adresse des Akkus (ab 0.9.0):** Zum Lesen braucht die Integration die Adresse des Akkus im Netzwerk. Sie steht in
+  den **eigenen Einstellungen** (Konfigurieren → „Adresse des Akkus“ und „Port des Akkus“, Standard 8080). Beim
+  Einrichten und unter „Konfigurieren“ wird die Adresse vorgeschlagen, die byd_hvs abfragt; gespeichert wird, was du
+  absendest. **Beim Update von 0.8.0 oder älter** übernimmt die Integration die Adresse einmal von selbst aus byd_hvs –
+  es ist nichts zu tun. Danach sieht sie nur noch in den eigenen Einstellungen nach: Bekommt der Akku eine andere
+  Adresse, hier **und** in byd_hvs ändern. Fehlt die Adresse, obwohl die Integration das BMS-Log selbst lesen soll,
+  steht das unter Einstellungen → Reparaturen. Geprüft wird beim Speichern nur die Form; verbunden wird erst beim
+  Lesen.
 - **Umstieg vom Skript:** Option auf „Integration“ stellen. Die Datenbank `/config/byd_bmslog.db` des Skripts wird
   weiterverwendet (sonst neu unter `/config/byd_hvs_logger/bmslog/byd_bmslog.db`). Danach können aus dem Paketteil
   bmslog `shell_command`, `command_line`-Sensor und Automation weg – die Karten finden den Sensor der Integration selbst.
@@ -163,6 +174,10 @@ Wechselrichters sind genauer.
 - **Grobkalibrierung** (ab 0.7.1): „SOC calibration rough“ wird wie die Feinkalibrierung entschlüsselt (SOC vorher →
   Ziel, Spannungen, Strom, Zellen, Temperaturen) und bleibt über 90 Tage hinaus in der Liste. Schon gespeicherte
   Einträge werden beim nächsten Start nachträglich entschlüsselt. Der Sensor zählt weiter nur Feinkalibrierungen.
+- **„Events additional info“** (ab 0.9.0): Der Zusatzeintrag zu jedem „Events record“ wird entschlüsselt – SOC, SoH,
+  Akku- und Ausgangsspannung, Nummer der höchsten und tiefsten Zelle, des wärmsten und kältesten Fühlers und die
+  anstehenden Warnungen des BMS. Die Karte (Akku-Zellen ab 0.27.0, Kartenpaket 1.31.0) zeigt das im BMS-Log-Fenster.
+  Schon gespeicherte Einträge werden beim nächsten Start nachträglich entschlüsselt.
 
 ## Frühwarnung (ab 0.3.0)
 
@@ -181,18 +196,47 @@ Wechselrichters sind genauer.
 Die ersten beiden liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (nachts geschrieben; ältere Tage
 werden nachgerechnet), den dritten aus der Zusammenfassung des BMS-Logs.
 
+## Kennzahl-Sensoren (ab 0.9.0)
+
+Vier Sensoren über alle Zellen aller Türme. Bisher kamen sie aus dem YAML-Paket `helfer/byd_akku_zellen.yaml` des
+Kartenpakets oder aus vier Template-Helfern. Jetzt legt die Integration sie an – ohne Datei, ohne `configuration.yaml`,
+ohne Neustart.
+
+| Sensor | Entitäts-ID | Wert |
+|---|---|---|
+| Zellen-Spreizung | `sensor.akku_zellen_spreizung` | höchste − tiefste Zelle, mV |
+| Schwächste Zelle Abweichung | `sensor.akku_schwachste_zelle_abweichung` | tiefste Zelle − Median aller Zellen, mV (negativ = die Zelle liegt darunter) |
+| Tiefste Zellspannung | `sensor.akku_tiefste_zellspannung` | V |
+| Höchste Zellspannung | `sensor.akku_hochste_zellspannung` | V |
+
+- **Feste Entitäts-IDs**, auch wenn Home Assistant auf Englisch läuft: Karten, Blueprints und der Importer des Pakets
+  erwarten genau diese.
+- **Voraussetzung:** byd_hvs mit „Module zusammenfassen“. Gerechnet wird wie in den Vorlagen des Pakets: dieselben
+  Einheiten, dasselbe Runden, „nicht verfügbar“, sobald weniger als 90 % der Zellen da sind. Neu ist nur: ein Wert je
+  Abfrage von byd_hvs statt einer je Modul.
+- **Du hast die Sensoren schon** (YAML-Paket oder Template-Helfer)? Dann ändert sich nichts. Ist eine der vier IDs
+  belegt, legt die Integration diesen Sensor nicht an und fasst deinen nicht an. Es entsteht kein `…_2`.
+- **Umsteigen** ist freiwillig: das YAML-Paket bzw. die Template-Helfer entfernen. Beim YAML-Paket danach Home
+  Assistant neu starten und die verwaisten Sensoren unter Einstellungen → Geräte & Dienste → Entitäten löschen (ein
+  Hinweis unter „Reparaturen“ nennt sie). Die Integration legt sie dann von selbst unter denselben IDs an, ohne
+  Neustart. Verlauf und Langzeitstatistik hängen an der Entitäts-ID und laufen weiter; es fehlen nur die Minuten
+  dazwischen.
+- Unter „Diagnosedaten herunterladen“ steht je Sensor, ob er von der Integration kommt oder wem die ID sonst gehört.
+
 ## Sagt, was fehlt (ab 0.8.0)
 
 Die Integration prüft, ob alles da ist, was Karten, Tagesarchiv und BMS-Log brauchen. Sie liest dafür nur und ändert
 nichts.
 
-- **Hinweise unter Einstellungen → Reparaturen.** Drei Fälle, die sie sicher erkennt:
+- **Hinweise unter Einstellungen → Reparaturen.** Fünf Fälle, die sie sicher erkennt:
 
   | Hinweis | Folge | Lösung |
   |---|---|---|
   | **byd_hvs ist nicht eingerichtet** (oder deaktiviert) | keine Zelldaten, leeres Tagesarchiv, kein eigenes Lesen des BMS-Logs | byd_hvs installieren und hinzufügen |
   | **Modul-Sensoren fehlen** | die Karte „Akku-Zellen“ zeigt keine Zellen, das Tagesarchiv bleibt leer | in byd_hvs „Module zusammenfassen“ (aggregate_modules) einschalten |
   | **Balancing-Sensor ist deaktiviert** (bei byd_hvs ab Werk so) | Karten und Archiv zeigen nicht, welche Zellen ausgeglichen werden | in byd_hvs den Sensor „Balancing Status“ aktivieren, je Turm einer – oder den Hinweis ignorieren |
+  | **Adresse des Akkus fehlt** (ab 0.9.0; nur wenn die Integration das BMS-Log selbst lesen soll) | das BMS-Log wird nicht gelesen | unter „Konfigurieren“ die Adresse eintragen (byd_hvs liefert den Vorschlag) – oder „BMS-Log lesen alle (h)“ auf 0 stellen |
+  | **Kennzahl-Sensoren liefern nichts mehr** (ab 0.9.0; ein Sensor aus dem entfernten YAML-Paket steht nur noch im Register) | Karten und Automationen des Pakets bekommen keine Werte | die genannten Sensoren unter Entitäten löschen – die Integration legt sie dann selbst an |
 
   Jeder Hinweis nennt den Weg und verschwindet **von selbst**, sobald die Ursache weg ist – ohne Neustart.
   Wer einen Hinweis nicht braucht, klickt darin auf **Ignorieren**; das bleibt so, auch nach einem Neustart.
@@ -205,7 +249,7 @@ nichts.
   **Diagnosedaten herunterladen**. Drin stehen: Versionen (diese Integration, byd_hvs, Home Assistant), das Ergebnis der Prüfung, die
   Einstellungen, welche Arten von byd_hvs-Sensoren es gibt, der Zustand von BMS-Log und Tagesarchiv mit der letzten
   Meldung, die Automationen des Pakets (ein/aus, zuletzt ausgelöst) und die Helfer `…akku_…` mit ihrem Zustand.
-  **Nicht drin:** Seriennummer, Adresse des Akkus, der Ordner der Tageslogs, Namen eigener Automationen, der Inhalt von
+  **Nicht drin:** Seriennummer, Adresse des Akkus (nur, ob eine eingetragen ist), der Ordner der Tageslogs, Namen eigener Automationen, der Inhalt von
   Text-Helfern. Die Datei kannst du so an einen Forenbeitrag oder ein GitHub-Issue hängen.
 - **Was sie (noch) nicht meldet:** veraltete oder doppelt geladene Karten, ältere Blueprints und fehlende Helfer. Das
   sieht die Integration nicht sicher; die Karten zeigen fehlende Helfer selbst.
@@ -214,6 +258,10 @@ nichts.
 
 - Zugriff: `GET /api/byd_hvs_logger/archiv/<index|JJJJMMTT>.json` und `GET /api/byd_hvs_logger/bmslog`, beide mit
   Anmeldung (wie die übrige HA-API); andere Dateinamen gibt es nicht.
+- Andere Integrationen: Von byd_hvs nutzt die Integration nur die Entitäten und die Aktion „Entität aktualisieren“.
+  Den Konfigurationseintrag von byd_hvs liest sie ab 0.9.0 nur noch an einer Stelle (`adresse.py`): für den Vorschlag
+  der Akku-Adresse im Dialog und einmal beim Update einer bestehenden Installation. Im Betrieb zählen nur die eigenen
+  Einstellungen. Geändert wird an byd_hvs nie etwas.
 - Abfrage: alle N Sekunden `homeassistant.update_entity` auf eine aktivierte Entität von byd_hvs. Da byd_hvs einen
   gemeinsamen Koordinator hat, kommen damit alle Werte neu. Das Akku-Steuergerät (BMU) verträgt meist nur eine
   Verbindung – nicht kürzer als nötig einstellen.
@@ -234,15 +282,25 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
 - **Polling interval:** triggers byd_hvs at the chosen interval (10–600 s) using "update entity" – **without changing the
   byd_hvs settings**. Set it in the card ("⏱ Polling"), via the number entity "Polling interval", or in the options.
   0 = off (the byd_hvs interval applies).
-- **BMS log reading** – from 0.2.0 the integration **reads the event log from the battery itself** (address from
-  byd_hvs) at a chosen interval (off, 2, 3, 6, 12, 24 h; default 3 h) with a "read now" button, a "next read" sensor and
+- **BMS log reading** – from 0.2.0 the integration **reads the event log from the battery itself** at a chosen interval (off, 2, 3, 6, 12, 24 h; default 3 h) with a "read now" button, a "next read" sensor and
   a **"BMS last calibration"** sensor (same attributes as the bmslog package sensor). Same reading logic as the package
   script (generated from it): only up to known entries, at most 25 pages per run, in chunks so byd_hvs keeps polling;
   the integration's own polling pauses meanwhile. Option "Read BMS log by": "Integration" or "Script" (keeps triggering
   `shell_command.byd_bmslog_lesen` of the bmslog package part). Without a setting it stays with the script as long as
   that action exists. The script's database `/config/byd_bmslog.db` is reused. From 0.7.1 "SOC calibration rough" is
   decoded like the fine calibration (entries already stored on the next start); the sensor still counts only
-  fine calibrations.
+  fine calibrations. From 0.9.0 "Events additional info" (the extra entry for every "Events record") is decoded too:
+  SOC, SoH, battery and output voltage, the numbers of the highest and lowest cell and of the warmest and coldest
+  probe, and the pending BMS warnings (shown by the cell card from 0.27.0, card package 1.31.0).
+- **Battery address** (from 0.9.0): to read the BMS log the integration needs the battery's address on your network.
+  It lives in the integration's **own settings** (Configure → "Battery address" and "Battery port", default 8080).
+  The setup dialog and "Configure" suggest the address that byd_hvs polls; what you submit is what gets saved.
+  **When updating from 0.8.0 or older** the integration copies the address from byd_hvs once by itself – nothing to
+  do. After that it only looks at its own settings: if the battery gets a different address, change it here **and** in
+  byd_hvs. If the address is missing although the integration is supposed to read the BMS log itself, a notice under
+  Settings → Repairs says so. Only the format is checked on saving; the connection is made when reading. Up to 0.8.0
+  the address was read from the byd_hvs config entry on every run; now that entry is read in one place only
+  (`adresse.py`): for the suggestion in the dialog and once on update.
 - **Early warning** (from 0.3.0): three sensors – **"Weakest module"** (mV: lowest cell of the module vs its tower's
   median at the lowest SOC of the day, median of the last 7 days on which the SOC fell to 10 %; healthy modules −5 to
   −20 mV), **"Usable capacity"** (kWh: latest measured energy from full to empty – the lowest cell at ≈ 2.85 V, the
@@ -285,16 +343,29 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   does and rewrites days already written once, as far as Home Assistant still has their full history. The header line contains the battery's
   serial number: do not share the files publicly. HVS with one tower only so far; only when the integration writes the
   archive. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
+- **Key-figure sensors** (from 0.9.0): four sensors across all cells – cell spread (`sensor.akku_zellen_spreizung`, mV),
+  weakest cell deviation (`sensor.akku_schwachste_zelle_abweichung`, lowest cell minus the median of all cells, mV),
+  lowest and highest cell voltage (`sensor.akku_tiefste_zellspannung`, `sensor.akku_hochste_zellspannung`, V). They
+  replace the YAML package `helfer/byd_akku_zellen.yaml` and the four template helpers of the card package: no file,
+  no `configuration.yaml`, no restart. The entity IDs are fixed, also in an English Home Assistant, because the cards,
+  blueprints and the importer expect exactly these. Needs byd_hvs with "Aggregate modules"; the values are calculated
+  exactly like the package templates (unavailable below 90 % of the cells), once per byd_hvs poll. **You already have
+  these sensors?** Nothing changes: if one of the four IDs is taken, the integration does not create that sensor and
+  never touches yours – no `…_2`. Switching is optional: remove the YAML package or the template helpers; with the
+  YAML package restart Home Assistant and delete the orphaned sensors under Settings → Devices & services → Entities
+  (a notice under Repairs lists them). The integration then creates them by itself under the same IDs, without a
+  restart; history and long-term statistics follow the entity ID and continue.
 - **Tells you what is missing** (from 0.8.0): notices under **Settings → Repairs** when byd_hvs is not set up, when the
-  module sensors are missing ("Aggregate modules" is off in byd_hvs) or when the balancing sensor is disabled (the
-  byd_hvs default). Each notice says how to fix it and disappears by itself, without a restart; a notice you
+  module sensors are missing ("Aggregate modules" is off in byd_hvs), when the balancing sensor is disabled (the
+  byd_hvs default) or (from 0.9.0) when the battery address is missing or key-figure sensors of a removed YAML package
+  are left orphaned in the registry. Each notice says how to fix it and disappears by itself, without a restart; a notice you
   **ignore** stays ignored, across restarts too. No false alarms: the first check runs 2 minutes after Home Assistant
   has started, a finding must still hold a minute later, and while the battery cannot be reached nothing is claimed
   about missing sensors. The setup dialog and "Configure" show the same
   check (✓ found, ✗ missing, – cannot be checked yet). **Download diagnostics** (⋮ on the integration page) gives a
   file for a forum post or GitHub issue: versions, the check result, settings, the kinds of byd_hvs sensors, the state
   of BMS log and daily archive, the package's automations and `…akku_…` helpers. It contains no serial number, no
-  battery address, no daily-log folder, no names of your own automations and no content of text helpers. The
+  battery address (only whether one is set), no daily-log folder, no names of your own automations and no content of text helpers. The
   integration only reads; it never changes anything.
 - **Daily archive** for "Play back a day" and the **BMS event log** are served from `/config/byd_hvs_logger/` **only to
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`

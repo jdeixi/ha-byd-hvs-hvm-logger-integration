@@ -1,5 +1,6 @@
 """Sensoren „BMS-Log nächster Lesevorgang“, „BMS-Log zuletzt angestoßen“, „letzte Kalibrierung (BMS)“, „Tagesarchiv“
-und die Frühwarnung: „Schwächstes Modul“, „Nutzbare Kapazität“ (Tagesarchiv) und „SOC-Sprung unten“ (BMS-Log)."""
+und die Frühwarnung: „Schwächstes Modul“, „Nutzbare Kapazität“ (Tagesarchiv) und „SOC-Sprung unten“ (BMS-Log).
+Ab 0.9.0 dazu die vier Kennzahl-Sensoren über alle Zellen – die legt kennzahlen.py an, und nur wo die ID frei ist."""
 
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ from .entity import device_info
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     async_add_entities([BmsTimeSensor(entry, "bmslog_naechster"), BmsTimeSensor(entry, "bmslog_zuletzt"), BmsCalibrationSensor(entry),
                         WeakestModuleSensor(entry), CapacitySensor(entry), SocJumpSensor(entry), ArchivSensor(entry)])
+    if entry.runtime_data.kennzahlen is not None:
+        entry.runtime_data.kennzahlen.async_setup_sensors(async_add_entities)
 
 
 class BmsTimeSensor(SensorEntity):

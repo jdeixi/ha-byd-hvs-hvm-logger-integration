@@ -47,7 +47,22 @@ SCHEMA_VERSION = 2
 SNAPSHOT = {2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 16, 19, 20}
 CALIBRATION = {8, 9, 10, 16}  # Byte 10 = Ziel-SOC statt SoH
 # Code 8 („SOC calibration rough“) erst ab Paket 1.29.0 entschlüsselt – geprüft an zwei HVM-Logs mit Be Connect
-REDECODE = {"1.29.0": (8,)}  # je Version: Codes, deren schon gespeicherte Einträge ohne Werte nachgeholt werden
+# Code 21 („Events record“, neueres Be Connect: „Events additional info“) ab Paket 1.31.0 entschlüsselt. Er kommt
+# zusammen mit einem Code 2 derselben Sekunde und trägt statt der Messwerte Nummern: [17] Zelle mit der höchsten,
+# [18] mit der tiefsten Spannung, [19] wärmster, [20] kältester Temperaturfühler (Be Connect nennt alle vier „Cell NO.“).
+# [9]–[14] wie im Schnappschuss; [15]–[16] und [21]–[22] sind leer. Geprüft an 633 Einträgen aus zwei HVM-Logs mit
+# Be Connect: Ladestand, SoH, beide Spannungen, die vier Nummern und die Warnungen stimmen bei jedem Eintrag.
+NUMBERS = {21}
+REDECODE = {"1.29.0": (8,), "1.31.0": (21,)}  # je Version: Codes, deren schon gespeicherte Einträge ohne Werte nachgeholt werden
+# Warnungen: Bytes [0-1], [2-3], [4-5] (bei Be Connect „Warning 1/2/3“), je Bit eine Meldung; [6-7] „Fault“ (Namen
+# unbekannt → nur als Zahl). Bit 0–3 geprüft mit Be Connect; Bit 4–15 nach der Liste des Statusworts in der Bibliothek
+# bydhvs – nicht mit Be Connect geprüft, darum mit „?“ ausgegeben.
+WARNINGS = ("Battery Over Voltage", "Battery Under Voltage", "Cells OverVoltage", "Cells UnderVoltage",
+            "Cells Imbalance", "Charging High Temperature(Cells)", "Charging Low Temperature(Cells)",
+            "DisCharging High Temperature(Cells)", "DisCharging Low Temperature(Cells)", "Charging OverCurrent(Cells)",
+            "DisCharging OverCurrent(Cells)", "Charging OverCurrent(Hardware)", "Short Circuit", "Inversly Connection",
+            "Interlock switch Abnormal", "AirSwitch Abnormal")
+WARNINGS_CHECKED = 4
 FAULT_WORDS = ("fault", "error", "alarm", "protect")
 # Ereignisnamen beim direkten Lesen – BMS wie im Export (auch dessen Schreibweise), Rest nach sarnau/BYD-Battery-Box-Infos
 BMS_NAMES = {0: "Power ON", 1: "Power OFF", 2: "Events record", 3: "Timing", 4: "Start Charging", 5: "Stop Charging",
@@ -151,6 +166,20 @@ def le16(b, i, signed=False):
     return v - 65536 if signed and v >= 32768 else v
 
 
+def warnings(b):
+    """Warnungen aus den Bytes 0–7 als Textteile: „W1 Cells OverVoltage, Battery Over Voltage“, „W2 …“, „Fault 0x0004“.
+    Sprachneutral (Namen wie bei Be Connect), damit auch eine ältere Karte sie lesbar zeigt."""
+    out = []
+    for n in range(3):
+        w = le16(b, 2 * n)
+        names = [WARNINGS[i] + ("" if i < WARNINGS_CHECKED else "?") for i in range(16) if w >> i & 1]
+        if names:
+            out.append(f"W{n + 1} " + ", ".join(names))
+    if le16(b, 6):
+        out.append(f"Fault 0x{le16(b, 6):04X}")
+    return out
+
+
 def decode(code, b):
     """Felder aus den 23 Datenbytes – nur was geprüft ist, sonst leer."""
     out = {}
@@ -168,6 +197,18 @@ def decode(code, b):
                 out["info"] = f"SOC {b[9]} → {b[10]} %"
             elif b[10] <= 100:
                 out["soh"] = b[10]
+    elif code in NUMBERS:
+        ubat = le16(b, 11) / 10
+        if b[9] <= 100 and 50 <= ubat <= 1000:  # Plausibilität wie oben
+            uout = le16(b, 13) / 10
+            out.update(soc=b[9], u_bat=ubat, u_out=uout if uout >= 50 else None)
+            if b[10] <= 100:
+                out["soh"] = b[10]
+            parts = warnings(b)
+            if all(b[17:21]):  # Nummern ab 1; 0 = keine Angabe
+                parts.append(f"Umax #{b[17]} · Umin #{b[18]} · Tmax #{b[19]} · Tmin #{b[20]}")
+            if parts:
+                out["info"] = " · ".join(parts)
     elif code == 111 and b[0] <= 99 and 1 <= b[1] <= 12 and 1 <= b[2] <= 31 and b[3] <= 23 and b[4] <= 59 and b[5] <= 59:
         out["info"] = f"Uhr gestellt auf 20{b[0]:02d}-{b[1]:02d}-{b[2]:02d} {b[3]:02d}:{b[4]:02d}:{b[5]:02d}"
     return out

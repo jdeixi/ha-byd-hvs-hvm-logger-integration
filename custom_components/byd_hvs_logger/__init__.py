@@ -1,6 +1,6 @@
 """BYD HVS/HVM Logger – Begleit-Integration zu den Karten des Pakets „HA BYD HVS/HVM Logger“.
 
-Sie macht fünf Dinge, die eine Karte allein nicht sauber kann:
+Sie macht sechs Dinge, die eine Karte allein nicht sauber kann:
 
 1. **Abfrageintervall:** Stößt die Integration byd_hvs in einem einstellbaren Abstand an (Aktion
    ``homeassistant.update_entity`` auf eine ihrer Entitäten – byd_hvs aktualisiert dann alle Werte). Die Einstellungen
@@ -18,7 +18,8 @@ Sie macht fünf Dinge, die eine Karte allein nicht sauber kann:
    …_BYD_BMS1_HA.log in einen Ordner (z. B. eine eingebundene Freigabe), Knopf „Tageslogs von heute schreiben“.
 3. **BMS-Ereignislog** für das Fenster „BMS-Log“: liefert ``/config/byd_hvs_logger/bmslog/ereignisse.json`` aus – nur mit
    Anmeldung (``/api/byd_hvs_logger/bmslog``) – und liest im gewählten Abstand (Standard alle 3 h) **selbst** aus dem
-   Akku (ab 0.2.0; Adresse aus byd_hvs, Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py) oder stößt wie bisher
+   Akku (ab 0.2.0; Lese-Logik aus dem Paket-Skript, siehe bmslog_core.py; die Adresse des Akkus steht ab 0.9.0 in
+   den eigenen Einstellungen, byd_hvs liefert nur noch den Vorschlag dafür – siehe adresse.py) oder stößt wie bisher
    die Aktion ``shell_command.byd_bmslog_lesen`` des Paketteils bmslog an (Einstellung „BMS-Log lesen durch“).
    Knopf „BMS-Log jetzt lesen“, Sensoren „nächster Lesevorgang“ und „letzte Kalibrierung“ (wie der Sensor des Pakets).
 4. **Frühwarnung** (ab 0.3.0): Sensoren „Schwächstes Modul“ und „Nutzbare Kapazität“ aus dem Tagesarchiv (index.json,
@@ -27,6 +28,9 @@ Sie macht fünf Dinge, die eine Karte allein nicht sauber kann:
 5. **Sagen, was fehlt** (ab 0.8.0): Hinweise unter Einstellungen → Reparaturen (hinweise.py), dieselbe Prüfung im
    Einrichtungsdialog und in „Konfigurieren“ (pruefung.py) und eine Diagnose zum Herunterladen ohne persönliche
    Daten (diagnostics.py). Nur lesen, nichts ändern.
+6. **Kennzahl-Sensoren** (ab 0.9.0): Zellen-Spreizung, Abweichung der schwächsten Zelle, tiefste und höchste
+   Zellspannung über alle Zellen – unter den festen Entitäts-IDs des Pakets (``sensor.akku_zellen_spreizung`` …), aber
+   nur, wo die ID frei ist: Ein YAML-Paket oder Template-Helfer mit diesen IDs bleibt unangetastet (kennzahlen.py).
 
 Die Dateien schreibt die Integration selbst oder wie bisher die Skripte des Kartenpakets (``archiv/akku_archiv.py``,
 ``bmslog/byd_bmslog.py``). Unter ``/config/www`` liegt nichts mehr – dort wäre alles ohne Anmeldung abrufbar.
@@ -55,17 +59,38 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health, pruefung
+from . import adresse, archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health, pruefung
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES, BMS_DB_NEW,
                     BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
-                    BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DATA_DIR, DOMAIN,
-                    POLL_MAX, POLL_MIN)
+                    BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_POLL, CONF_PORT,
+                    DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
 from .hinweise import Hinweise, alle_entfernen
+from .kennzahlen import Kennzahlen
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SENSOR]
 _ARCHIV_NAME = re.compile(r"(index|\d{8})\.json")
 _VIEWS = f"{DOMAIN}_views"
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Umstieg auf 0.9.0 (Eintrag 1.1 → 1.2): die Adresse des Akkus einmal in die eigenen Einstellungen übernehmen.
+
+    Bis 0.8.0 kam sie bei jedem Lauf aus dem Eintrag von byd_hvs. Damit das BMS-Log nach dem Update ohne Zutun
+    weiterläuft, wird sie hier ein einziges Mal übernommen. Ist byd_hvs (noch) nicht eingerichtet, bleibt das Feld
+    leer – dann erinnert ein Hinweis unter „Reparaturen“, sobald die Adresse gebraucht wird.
+    """
+    if entry.version > 1:
+        return False  # Eintrag einer neueren Hauptversion – kennt diese Fassung nicht
+    if entry.minor_version < 2:
+        options = dict(entry.options)
+        if not adresse.sauber(options.get(CONF_HOST)):
+            host, port = adresse.vorschlag(hass)
+            if host:
+                options[CONF_HOST], options[CONF_PORT] = host, port
+                _LOGGER.info("Adresse des Akkus aus byd_hvs in die eigenen Einstellungen übernommen (einmalig, ab 0.9.0)")
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -87,12 +112,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     archiv = ArchivScheduler(hass, entry, data_dir, hl)
     await archiv.async_load()
     hinweise = Hinweise(hass, entry)
-    entry.runtime_data = Runtime(poller, bms, hl, archiv, hinweise)
+    kennzahlen = Kennzahlen(hass, entry)
+    entry.runtime_data = Runtime(poller, bms, hl, archiv, hinweise, kennzahlen)
     poller.apply(entry.options.get(CONF_POLL, 0))
     bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     # Home Assistant fährt herunter: laufendes Lesen sofort beenden (Wartezeiten bis 150 s; Archiv: Warten auf die Datenbank)
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop_reading))
+    kennzahlen.async_start()  # Kennzahl-Sensoren (ab 0.9.0): Quellen von byd_hvs verfolgen, vor den Plattformen
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     hinweise.async_start()  # Hinweise unter „Reparaturen“ (ab 0.8.0): prüft erst nach dem Start von HA
     return True
@@ -106,6 +133,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data.archiv.shutdown()
     if entry.runtime_data.hinweise is not None:
         entry.runtime_data.hinweise.async_stop(entfernen=bool(entry.disabled_by))  # nur neu geladen: Hinweise bleiben
+    if entry.runtime_data.kennzahlen is not None:
+        entry.runtime_data.kennzahlen.async_stop()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
@@ -198,12 +227,8 @@ class BmsScheduler(_Listeners):
         return "skript" if self.hass.services.has_service(*BMS_SERVICE) else "intern"
 
     def _bmu(self) -> tuple[str | None, int]:
-        """Adresse des Akkus aus der Integration byd_hvs (dieselbe, die sie selbst abfragt)."""
-        for e in self.hass.config_entries.async_entries(BYD_DOMAIN):
-            host = e.data.get("ip_address") or e.data.get("host")
-            if host:
-                return str(host), int(e.data.get("port") or 8080)
-        return None, 8080
+        """Adresse des Akkus aus den eigenen Einstellungen (ab 0.9.0; bis 0.8.0 aus dem Eintrag von byd_hvs)."""
+        return adresse.aus_optionen(self.entry.options)
 
     def _units(self) -> list[int]:
         st = self.hass.states.get("sensor.byd_towers")
@@ -221,7 +246,7 @@ class BmsScheduler(_Listeners):
         if self.reading or self._run_lock.locked() or bmslog_reader.busy():
             return "Das BMS-Log wird gerade gelesen."
         if not self._bmu()[0]:
-            return "Adresse des Akkus unbekannt – ist die Integration byd_hvs eingerichtet?"
+            return "Adresse des Akkus fehlt – unter „Konfigurieren“ eintragen"
         return None
 
     @property
@@ -292,7 +317,7 @@ class BmsScheduler(_Listeners):
             return False
         host, port = self._bmu()
         if not host:
-            _LOGGER.warning("Adresse des Akkus unbekannt – ist die Integration byd_hvs eingerichtet?")
+            _LOGGER.warning("Adresse des Akkus fehlt – unter Geräte & Dienste → BYD HVS/HVM Logger → „Konfigurieren“ eintragen")
             return False
         async with self._run_lock:
             self.reading = True
@@ -539,6 +564,7 @@ class Runtime:
     health: Health
     archiv: ArchivScheduler
     hinweise: Hinweise | None = None
+    kennzahlen: Kennzahlen | None = None
 
 
 class Poller:

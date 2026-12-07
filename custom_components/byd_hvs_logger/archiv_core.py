@@ -601,7 +601,8 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
     src = ["ha"]
     keep = []
     # War der Tag bisher nur importiert (Logger-Dateien, src ohne „ha“), steht sein Ausgleich in der alten Schreibweise:
-    # beim Behalten umrechnen, damit in einer Datei nur die von byd_hvs steht (ab 1.6.1)
+    # beim Behalten umrechnen, damit in einer Datei nur die von byd_hvs steht (ab 1.6.1). Fehlt der Eintrag im Index
+    # ganz, kann die Datei nur der Rest eines abgebrochenen Imports sein – also ebenfalls alt.
     legacy = "ha" not in str((idx.get(d.isoformat()) or {}).get("src") or "")
     # Logger-Werte vor dem ersten HA-Wert behalten – nur bei gleichem Aufbau (Zellzahl, Format)
     if old and old.get("dt") and old.get("cells") == ncells and old.get("v", 1) == o["v"]:

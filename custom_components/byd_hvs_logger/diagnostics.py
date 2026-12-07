@@ -2,9 +2,10 @@
 „Diagnosedaten herunterladen“.
 
 Die Datei ist dafür gedacht, sie in einem Forum oder einem GitHub-Issue anzuhängen. Deshalb steht nichts Persönliches
-drin: keine Seriennummer, keine Adresse des Akkus, kein Ordner, keine Namen von Automationen, kein Inhalt von
-Text-Helfern. Meldungen in freiem Text werden vorher bereinigt (``_sauber``); von den gewählten Energiezählern steht
-die Entitäts-ID drin, lange Ziffernfolgen (mögliche Seriennummer des Wechselrichters) sind entfernt.
+drin: keine Seriennummer, keine Adresse des Akkus (ab 0.9.0 eine eigene Einstellung – hier steht nur, ob sie gesetzt
+ist), kein Ordner, keine Namen von Automationen, kein Inhalt von Text-Helfern. Meldungen in freiem Text werden vorher
+bereinigt (``_sauber``); von den gewählten Energiezählern steht die Entitäts-ID drin, lange Ziffernfolgen (mögliche
+Seriennummer des Wechselrichters) sind entfernt.
 """
 
 from __future__ import annotations
@@ -19,12 +20,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.loader import async_get_integration
 
-from . import pruefung
+from . import adresse, pruefung
 from .const import (ARCHIV_SERVICE, BMS_DB_OLD, BMS_DEFAULT, BMS_SERVICE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
-                    CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DOMAIN)
+                    CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_POLL, CONF_PORT,
+                    DOMAIN)
 
 # zweites Netz, falls so ein Schlüssel doch einmal in die Daten gerät
-_SCHWAERZEN = {CONF_LOGS_DIR, "host", "ip_address", "port", "serial", "serial_number", "seriennummer", "title", "unique_id"}
+_SCHWAERZEN = {CONF_LOGS_DIR, CONF_HOST, CONF_PORT, "host", "ip_address", "port", "serial", "serial_number", "seriennummer",
+               "title", "unique_id"}
 
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
 _SERIE = re.compile(r"\b[A-Z0-9]{14,}\b")
@@ -36,13 +39,17 @@ _PAKET_BP = re.compile(r"(^|/)((fronius_|byd_)?akku_\w+)\.yaml$")
 _BYD_WERTE = ("towers", "modules", "battery_type_string", "bmu_firmware", "bms_firmware", "inverter_type", "param_t")
 
 
-def _sauber(text: Any, weg: tuple[str, ...] = ()) -> Any:
-    """Freien Text bereinigen: bekannte Adressen und Ordner, IP-Adressen, Seriennummern, Pfade."""
+def _sauber(text: Any, weg: tuple[str, ...] = (), namen: tuple[str, ...] = ()) -> Any:
+    """Freien Text bereinigen: bekannte Ordner (``weg``), der Name des Akkus im Netz (``namen``), IP-Adressen,
+    Seriennummern, Pfade."""
     if not isinstance(text, str):
         return text
     for w in sorted((w for w in weg if w), key=len, reverse=True):
         text = text.replace(w, "…")
-    text = _IP.sub("<Adresse>", text)
+    text = _IP.sub("<Adresse>", text)  # samt Port
+    for n in sorted((n for n in namen if n), key=len, reverse=True):
+        # als ganzes Wort und ohne Rücksicht auf Groß/Klein: ein Akku namens „byd“ soll „byd_hvs“ nicht zerlegen
+        text = re.sub(r"(?<![\w.-])" + re.escape(n) + r"(?::\d+)?(?![\w-])", "<Adresse>", text, flags=re.IGNORECASE)
     text = _SERIE.sub("<Kennung>", text)
     return _PFAD.sub("<Pfad>", text)
 
@@ -70,7 +77,7 @@ def _byd(hass: HomeAssistant) -> dict[str, Any]:
     for e in er.async_get(hass).entities.values():
         if e.platform != BYD_DOMAIN or e.domain != "sensor":
             continue
-        uid = re.sub(r"^byd_[^_]+_", "", str(e.unique_id or ""))  # ohne Seriennummer
+        uid = re.sub(r"^byd_[^_]*_", "", str(e.unique_id or ""))  # ohne Seriennummer (byd_hvs kennt auch „byd__…“ ohne)
         art = re.sub(r"\d+", "#", uid)
         z = arten.setdefault(art, [0, 0])
         z[0] += 1
@@ -122,9 +129,9 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
     b = pruefung.pruefen(hass)
     stehen = {k: ir.async_get(hass).async_get_issue(DOMAIN, k) for k in pruefung.HINWEISE}
     weg: list[str] = [str(o.get(CONF_LOGS_DIR) or ""), hass.config.path("")]
-    if rt is not None and rt.bms is not None:
-        weg.append(str(rt.bms._bmu()[0] or ""))  # noqa: SLF001 – nur um die Adresse aus Meldungen zu entfernen
-    sauber = lambda t: _sauber(t, tuple(weg))  # noqa: E731
+    # die Adresse des Akkus (eigene Einstellung, auch eine ungültig gespeicherte) aus Meldungen entfernen
+    namen = (adresse.sauber(o.get(CONF_HOST)),)
+    sauber = lambda t: _sauber(t, tuple(weg), namen)  # noqa: E731
     data: dict[str, Any] = {
         "versionen": {"byd_hvs_logger": await _version(hass, DOMAIN), "byd_hvs": await _version(hass, BYD_DOMAIN),
                       "home_assistant": HA_VERSION, "sprache": hass.config.language},
@@ -137,6 +144,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             CONF_BMS_SOURCE: o.get(CONF_BMS_SOURCE), CONF_ARCHIV_SOURCE: o.get(CONF_ARCHIV_SOURCE),
             CONF_ENERGY_IN: _kennung(o.get(CONF_ENERGY_IN)), CONF_ENERGY_OUT: _kennung(o.get(CONF_ENERGY_OUT)),
             "tageslogs": bool(o.get(CONF_LOGS_DIR)),
+            "akku_adresse_gesetzt": adresse.aus_optionen(o)[0] is not None,
         },
         "automationen": _automationen(hass),
         "helfer": _helfer(hass),
@@ -164,6 +172,9 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         if hl is not None:
             data["archiv_stand"] = {k: sauber(v) for k, v in (hl.info or {}).items() if k != "geaendert"} or None
             data["fruehwarnung"] = {"schwaechstes_modul": hl.weakest is not None, "kapazitaet": hl.capacity is not None}
+        if getattr(rt, "kennzahlen", None) is not None:
+            # je Sensor: „integration“ oder wem die feste ID sonst gehört; dazu nur Zahlen (Türme, Module, Zellen)
+            data["kennzahlen"] = rt.kennzahlen.diagnose()
     data = async_redact_data(data, _SCHWAERZEN)
     # erst danach: die Arten heißen wie die Sensoren (auch „serial_number“) und sind nur Zahlen
     data["byd_hvs"] = _byd(hass)

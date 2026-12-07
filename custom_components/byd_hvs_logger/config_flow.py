@@ -1,5 +1,9 @@
 """Einrichtung: eine Instanz, optional gleich das Abfrageintervall. Ab 0.8.0 zeigen beide Dialoge die Prüfung
-„gefunden / fehlt“ (pruefung.py) – nur gelesen, als ✓ / ✗ / – vor festen Zeilen aus den Übersetzungen."""
+„gefunden / fehlt“ (pruefung.py) – nur gelesen, als ✓ / ✗ / – vor festen Zeilen aus den Übersetzungen.
+
+Ab 0.9.0 fragen beide Dialoge die Adresse des Akkus ab (für das BMS-Log). Vorgeschlagen wird die, die byd_hvs
+abfragt (adresse.vorschlag); gespeichert wird sie in den eigenen Einstellungen, und nur dort sieht die Integration
+im Betrieb nach. Geprüft wird nur die Form – verbunden wird im Dialog nicht."""
 
 from __future__ import annotations
 
@@ -12,14 +16,15 @@ from homeassistant.core import callback
 from homeassistant.helpers.selector import (EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
                                             SelectSelectorMode, TextSelector)
 
-from . import pruefung
+from . import adresse, pruefung
 from .const import (ARCHIV_SOURCES, BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_ARCHIV_SOURCE, CONF_BMS, CONF_BMS_SOURCE,
-                    CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_LOGS_DIR, CONF_POLL, DOMAIN, POLL_MAX, POLL_MIN)
+                    CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_POLL, CONF_PORT, DOMAIN, PORT_DEFAULT,
+                    POLL_MAX, POLL_MIN)
 
 _ENERGY = (CONF_ENERGY_IN, CONF_ENERGY_OUT)
 
 
-def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None = None,
+def _schema(poll: int, bms: int, akku: tuple[str | None, int], source: str | None = None, archiv: str | None = None,
             energy: dict | None = None, logs: str | None = None) -> vol.Schema:
     fields = {
         vol.Required(CONF_POLL, default=poll): vol.All(vol.Coerce(int), vol.Range(min=0, max=POLL_MAX)),
@@ -28,6 +33,9 @@ def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None =
     if source is not None:  # nur in den Optionen: wer liest das BMS-Log
         fields[vol.Required(CONF_BMS_SOURCE, default=source)] = SelectSelector(SelectSelectorConfig(
             options=BMS_SOURCES, translation_key=CONF_BMS_SOURCE, mode=SelectSelectorMode.LIST))
+    # Adresse des Akkus (ab 0.9.0): leer = keine. Nur ein Vorschlag im Feld – gespeichert wird, was abgeschickt wird.
+    fields[vol.Optional(CONF_HOST, description={"suggested_value": akku[0] or ""})] = TextSelector()
+    fields[vol.Required(CONF_PORT, default=akku[1])] = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
     if archiv is not None:  # nur in den Optionen: wer schreibt das Tagesarchiv
         fields[vol.Required(CONF_ARCHIV_SOURCE, default=archiv)] = SelectSelector(SelectSelectorConfig(
             options=ARCHIV_SOURCES, translation_key=CONF_ARCHIV_SOURCE, mode=SelectSelectorMode.LIST))
@@ -40,23 +48,51 @@ def _schema(poll: int, bms: int, source: str | None = None, archiv: str | None =
     return vol.Schema(fields)
 
 
-def _check(value: int) -> dict[str, str]:
-    return {CONF_POLL: "too_low"} if 0 < value < POLL_MIN else {}
+def _check(user_input: dict[str, Any]) -> dict[str, str]:
+    errors = {CONF_POLL: "too_low"} if 0 < user_input[CONF_POLL] < POLL_MIN else {}
+    host = adresse.sauber(user_input.get(CONF_HOST))
+    if host and not adresse.gueltig(host):
+        errors[CONF_HOST] = "adresse_bad"
+    return errors
+
+
+def _akku(hass, options: dict[str, Any], user_input: dict[str, Any] | None) -> tuple[str | None, int]:
+    """Was im Feld steht: die Eingabe von eben, sonst die eigene Einstellung, sonst der Vorschlag aus byd_hvs."""
+    if user_input is not None:
+        return adresse.sauber(user_input.get(CONF_HOST)) or None, adresse.port_zahl(user_input.get(CONF_PORT))
+    if adresse.sauber(options.get(CONF_HOST)):
+        return adresse.sauber(options.get(CONF_HOST)), adresse.port_zahl(options.get(CONF_PORT))
+    return adresse.vorschlag(hass)
+
+
+def _mit_adresse(data: dict[str, Any], user_input: dict[str, Any]) -> dict[str, Any]:
+    """Adresse ohne Leerzeichen speichern; ein geleertes Feld heißt: keine Adresse."""
+    host = adresse.sauber(user_input.get(CONF_HOST))
+    data[CONF_PORT] = adresse.port_zahl(user_input.get(CONF_PORT, PORT_DEFAULT))
+    if host:
+        data[CONF_HOST] = host
+    else:
+        data.pop(CONF_HOST, None)
+    return data
 
 
 class BydHvsLoggerConfigFlow(ConfigFlow, domain=DOMAIN):
     """Einrichtungsdialog."""
 
     VERSION = 1
+    MINOR_VERSION = 2  # 1.2 (ab 0.9.0): Adresse des Akkus in den eigenen Optionen – Umstieg in async_migrate_entry
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            errors = _check(user_input[CONF_POLL])
+            errors = _check(user_input)
             if not errors:
-                return self.async_create_entry(title="BYD HVS/HVM Logger", data={},
-                                               options={CONF_POLL: user_input[CONF_POLL], CONF_BMS: user_input[CONF_BMS]})
-        return self.async_show_form(step_id="user", data_schema=_schema(0, BMS_DEFAULT), errors=errors,
+                return self.async_create_entry(title="BYD HVS/HVM Logger", data={}, options=_mit_adresse(
+                    {CONF_POLL: user_input[CONF_POLL], CONF_BMS: user_input[CONF_BMS]}, user_input))
+        cur = user_input or {}
+        return self.async_show_form(step_id="user", errors=errors,
+                                    data_schema=_schema(int(cur.get(CONF_POLL, 0)), int(cur.get(CONF_BMS, BMS_DEFAULT)),
+                                                        _akku(self.hass, {}, user_input)),
                                     description_placeholders={**pruefung.zeichen(pruefung.pruefen(self.hass)),
                                                               **pruefung.links(self.hass)})
 
@@ -80,7 +116,7 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
         o = self._entry.options
         rt = getattr(self._entry, "runtime_data", None)
         if user_input is not None:
-            errors = _check(user_input[CONF_POLL])
+            errors = _check(user_input)
             ein, eout = user_input.get(CONF_ENERGY_IN), user_input.get(CONF_ENERGY_OUT)
             if not errors and bool(ein) != bool(eout):
                 errors["base"] = "energy_both"
@@ -102,7 +138,7 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
                 if why:
                     errors["base"], ph["fehler"] = "logs_bad", why
             if not errors:
-                data = {**o, **user_input, CONF_LOGS_DIR: logs}
+                data = _mit_adresse({**o, **user_input, CONF_LOGS_DIR: logs}, user_input)
                 for key in _ENERGY:  # geleertes Feld = ohne Zähler
                     if not user_input.get(key):
                         data.pop(key, None)
@@ -112,6 +148,7 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
         src = o.get(CONF_BMS_SOURCE) or (rt.bms.source if rt else "intern")
         arc = o.get(CONF_ARCHIV_SOURCE) or (rt.archiv.source if rt else "intern")
         cur = user_input if user_input is not None else o
-        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)), src, arc,
+        return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)),
+                                                                        _akku(self.hass, dict(o), user_input), src, arc,
                                                                         {k: cur.get(k) for k in _ENERGY}, str(cur.get(CONF_LOGS_DIR) or "")),
                                     errors=errors, description_placeholders=ph)

@@ -6,16 +6,21 @@
         "description": "Begleit-Integration zu den Karten „HA BYD HVS/HVM Logger“: stößt byd_hvs im gewählten Abstand an und liefert Tagesarchiv und BMS-Log nur mit Anmeldung aus.\n\n**Prüfung** (nur gelesen)\n\n{p_byd} byd_hvs ist eingerichtet  \n{p_werte} byd_hvs liefert Werte  \n{p_module} Modul-Sensoren („Module zusammenfassen“ in byd_hvs)  \n{p_balancing} Balancing-Sensor ist aktiviert  \n{p_sqlite} HA-Datenbank ist SQLite (für das Tagesarchiv)\n\n✓ gefunden · ✗ fehlt · – noch nicht prüfbar. Einrichten geht auch mit ✗; die Integration erinnert dann unter Einstellungen → Reparaturen daran. [Was tun bei ✗?]({l_hilfe})",
         "data": {
           "abfrage_s": "Abfrageintervall (s)",
-          "bmslog_h": "BMS-Log lesen alle (h)"
+          "bmslog_h": "BMS-Log lesen alle (h)",
+          "akku_adresse": "Adresse des Akkus",
+          "akku_port": "Port des Akkus"
         },
         "data_description": {
           "abfrage_s": "0 = aus (es gilt das Intervall von byd_hvs), sonst 10–600 s. Später auch in der Karte („⏱ Abfrage“) änderbar.",
-          "bmslog_h": "0 = aus (dann liest die Automation des Paketteils bmslog wie bisher), sonst 2–24 h. Standard 3 h; kürzer als 2 h bringt meist nichts, weil der Akku erst nach ~1,5 h Ruhe wieder bei den neuesten Einträgen beginnt."
+          "bmslog_h": "0 = aus (dann liest die Automation des Paketteils bmslog wie bisher), sonst 2–24 h. Standard 3 h; kürzer als 2 h bringt meist nichts, weil der Akku erst nach ~1,5 h Ruhe wieder bei den neuesten Einträgen beginnt.",
+          "akku_adresse": "Optional. IP-Adresse oder Name des Akkus im Netzwerk – dieselbe wie in byd_hvs, z. B. 192.168.16.254. Damit liest die Integration das BMS-Log selbst aus dem Akku. Ist byd_hvs eingerichtet, steht dessen Adresse hier schon als Vorschlag; gespeichert wird, was abgeschickt wird. Leer = keine Adresse (später unter „Konfigurieren“ nachtragen).",
+          "akku_port": "Standard 8080."
         }
       }
     },
     "error": {
-      "too_low": "Mindestens 10 s (oder 0 = aus)."
+      "too_low": "Mindestens 10 s (oder 0 = aus).",
+      "adresse_bad": "Nur die IP-Adresse oder den Namen des Akkus eintragen, zum Beispiel 192.168.16.254 – ohne http:// und ohne Port."
     },
     "abort": {
       "single_instance_allowed": "Ist schon eingerichtet."
@@ -30,6 +35,8 @@
           "abfrage_s": "Abfrageintervall (s)",
           "bmslog_h": "BMS-Log lesen alle (h)",
           "bmslog_quelle": "BMS-Log lesen durch",
+          "akku_adresse": "Adresse des Akkus",
+          "akku_port": "Port des Akkus",
           "archiv_quelle": "Tagesarchiv schreiben durch",
           "akku_energie_laden": "Akku geladen – Energiezähler (Wechselrichter)",
           "akku_energie_entladen": "Akku entladen – Energiezähler (Wechselrichter)",
@@ -38,7 +45,9 @@
         "data_description": {
           "abfrage_s": "0 = aus (es gilt das Intervall von byd_hvs), sonst 10–600 s.",
           "bmslog_h": "0 = aus (dann liest die Automation des Paketteils bmslog wie bisher), sonst 2–24 h. Standard 3 h; kürzer als 2 h bringt meist nichts, weil der Akku erst nach ~1,5 h Ruhe wieder bei den neuesten Einträgen beginnt.",
-          "bmslog_quelle": "„Integration“ = diese Integration liest das Log selbst (Adresse aus byd_hvs, Datenbank /config/byd_bmslog.db, falls vorhanden). „Skript“ = stößt wie bisher shell_command.byd_bmslog_lesen des Paketteils bmslog an.",
+          "bmslog_quelle": "„Integration“ = diese Integration liest das Log selbst (Adresse des Akkus: siehe nächstes Feld; Datenbank /config/byd_bmslog.db, falls vorhanden). „Skript“ = stößt wie bisher shell_command.byd_bmslog_lesen des Paketteils bmslog an.",
+          "akku_adresse": "IP-Adresse oder Name des Akkus im Netzwerk – dieselbe wie in byd_hvs, z. B. 192.168.16.254. Nötig, wenn diese Integration das BMS-Log selbst liest („BMS-Log lesen durch“ = Integration). Ist das Feld noch leer und byd_hvs eingerichtet, steht dessen Adresse als Vorschlag da; gespeichert wird sie erst, wenn der Dialog bestätigt wird. Bekommt der Akku eine andere Adresse, hier und in byd_hvs ändern. Leer = keine Adresse.",
+          "akku_port": "Standard 8080.",
           "archiv_quelle": "„Integration“ = diese Integration schreibt das Archiv selbst, jede Nacht ab 00:20 (Vortag aus der HA-Datenbank, nur SQLite; nach einem Neustart fehlende Tage der letzten 9 Tage nachholen). „Skript“ = wie bisher schreibt die Automation des Paketteils archiv; der Knopf stößt dann shell_command.akku_archiv an.",
           "akku_energie_laden": "Optional, zusammen mit dem nächsten Feld: Dann nimmt das Tagesarchiv die Akku-Energie (geladen/entladen, Kapazität, kWh je 100 %) aus diesen Zählern des Wechselrichters statt aus der Leistung von byd_hvs – das BMS kann bei kleiner Last zu wenig Strom melden (gemessen an einer HVS 12,8). Fronius: die SunSpec-Sensoren …mppt_module_2_lifetime_energy (geladen) und …mppt_module_3_lifetime_energy (entladen). Alle Tage im Archiv werden einmal neu gerechnet. Nur wenn die Integration das Archiv schreibt.",
           "akku_energie_entladen": "Der Zähler für die entladene Energie (siehe oben). Beide leer = Energie wie bisher vom BMS.",
@@ -51,7 +60,8 @@
       "energy_both": "Beide Zähler wählen (geladen und entladen, zwei verschiedene Sensoren) – oder keinen.",
       "energy_bad": "Die Zähler passen nicht zum BMS (letzte {tage} Tage: geladen {ein}, entladen {eout}; in der Gegenrichtung gezählt {falsch}). Erwartet etwa 1,0–1,1 und höchstens 0,3 – vertauscht oder falscher Sensor?",
       "energy_error": "Zähler nicht prüfbar: {fehler}",
-      "logs_bad": "Tageslogs nicht möglich: {fehler}"
+      "logs_bad": "Tageslogs nicht möglich: {fehler}",
+      "adresse_bad": "Nur die IP-Adresse oder den Namen des Akkus eintragen, zum Beispiel 192.168.16.254 – ohne http:// und ohne Port."
     }
   },
   "issues": {
@@ -66,6 +76,14 @@
     "balancing_aus": {
       "title": "byd_hvs: Balancing-Sensor ist deaktiviert",
       "description": "Deaktiviert: `{sensoren}` (bei byd_hvs ab Werk so). Ohne diesen Sensor zeigen die Karten nicht, welche Zellen gerade ausgeglichen werden, und das Tagesarchiv merkt es sich nicht.\n\n**So geht es:** [byd_hvs öffnen]({l_byd}) → Entitäten → den Sensor „Balancing Status“ aktivieren, je Turm einer. [Mehr dazu in der Anleitung]({l_hilfe})\n\nNicht gewünscht? Dann diesen Hinweis ignorieren. Sonst verschwindet er von selbst, sobald der Sensor aktiv ist."
+    },
+    "adresse_fehlt": {
+      "title": "Adresse des Akkus fehlt",
+      "description": "Diese Integration liest das BMS-Log selbst aus dem Akku. Dafür braucht sie seine Adresse, und die steht noch nicht in ihren Einstellungen. Bis dahin wird das BMS-Log nicht gelesen: Das Fenster „BMS-Log“ der Karte und der Sensor „BMS letzte Kalibrierung“ bleiben auf dem alten Stand.\n\n**So geht es:** [BYD HVS/HVM Logger öffnen]({l_eigen}) → „Konfigurieren“ → **Adresse des Akkus** eintragen (dieselbe wie in byd_hvs; ist byd_hvs eingerichtet, steht sie dort schon als Vorschlag) → Dialog bestätigen.\n\nNicht gewünscht? Dann dort „BMS-Log lesen alle (h)“ auf 0 stellen. Dieser Hinweis verschwindet von selbst, sobald die Adresse eingetragen ist."
+    },
+    "kennzahl_verwaist": {
+      "title": "Kennzahl-Sensoren liefern nichts mehr",
+      "description": "Diese Sensoren stehen nur noch im Register und liefern keine Werte: `{kennzahlen}`. Sie stammen aus einem YAML-Paket oder einem Template-Helfer, den es nicht mehr gibt. Solange die Einträge stehen, legt die Integration ihre eigenen Sensoren unter diesen Entitäts-IDs nicht an – Karten und Automationen des Pakets bekommen dann keine Werte.\n\n**So geht es:** Einstellungen → Geräte & Dienste → Entitäten → den Sensor öffnen → Zahnrad → **Löschen**, für jeden genannten Sensor. Die Integration legt ihn danach von selbst unter derselben Entitäts-ID an, ohne Neustart. Verlauf und Langzeitstatistik laufen weiter. [Mehr dazu in der Anleitung]({l_hilfe})\n\nDieser Hinweis verschwindet von selbst, sobald die Einträge gelöscht sind oder die Sensoren wieder Werte liefern."
     }
   },
   "entity": {
@@ -108,6 +126,18 @@
       },
       "tagesarchiv": {
         "name": "Tagesarchiv"
+      },
+      "zellen_spreizung": {
+        "name": "Zellen-Spreizung"
+      },
+      "schwaechste_zelle_abweichung": {
+        "name": "Schwächste Zelle Abweichung"
+      },
+      "tiefste_zellspannung": {
+        "name": "Tiefste Zellspannung"
+      },
+      "hoechste_zellspannung": {
+        "name": "Höchste Zellspannung"
       }
     },
     "button": {

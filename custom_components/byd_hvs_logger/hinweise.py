@@ -8,6 +8,10 @@ Gegen Fehlalarm:
   Änderungen am Register oder am Eintrag von byd_hvs ziehen sie nicht vor.
 - Ein Befund muss zweimal hintereinander gelten (60 s Abstand), bevor der Hinweis erscheint. Weg ist er sofort.
 - Lebt kein Sensor von byd_hvs (Akku nicht erreichbar), wird „Modul-Sensoren fehlen“ nicht beurteilt.
+- „Adresse des Akkus fehlt“ (ab 0.9.0) kommt nur aus den eigenen Einstellungen: BMS-Log liest die Integration selbst,
+  das Lesen ist an, das Feld ist leer.
+- „Kennzahl-Sensoren liefern nichts mehr“ (ab 0.9.0): nur wenn ein fremder Sensor unter einer der vier festen IDs nur
+  noch im Register steht (Zustand ``restored``) – zweimal hintereinander, also frühestens 3 Minuten nach dem Start.
 
 „Ignorieren“ bleibt: Home Assistant vergisst es, sobald ein Hinweis gelöscht wird. Beim bloßen Neuladen der Integration
 (z. B. nach „Konfigurieren“) bleiben die Hinweise deshalb stehen; entfernt werden sie, wenn die Ursache weg ist oder die
@@ -79,8 +83,9 @@ class Hinweise:
 
     @callback
     def _eintrag_geaendert(self, _art, entry: ConfigEntry) -> None:
-        """byd_hvs wurde eingerichtet, geändert, neu geladen oder entfernt (das Register ändert sich dabei nicht immer)."""
-        if entry.domain == BYD_DOMAIN:
+        """byd_hvs wurde eingerichtet, geändert, neu geladen oder entfernt (das Register ändert sich dabei nicht immer) –
+        oder die eigenen Einstellungen wurden gespeichert (Adresse des Akkus eingetragen)."""
+        if entry.domain in (BYD_DOMAIN, DOMAIN):
             self._spaeter(ENTPRELLEN_S)
 
     @callback
@@ -106,7 +111,8 @@ class Hinweise:
             if key in soll and (key in self.aktiv or key in self._gesehen):
                 ir.async_create_issue(
                     self.hass, DOMAIN, key, is_fixable=False, severity=ir.IssueSeverity.WARNING, translation_key=key,
-                    translation_placeholders={"sensoren": ", ".join(b.balancing_aus), **pruefung.links(self.hass)})
+                    translation_placeholders={"sensoren": ", ".join(b.balancing_aus),
+                                              "kennzahlen": ", ".join(b.kennzahlen_verwaist), **pruefung.links(self.hass)})
                 if key not in self.aktiv:
                     _LOGGER.info("Hinweis unter Reparaturen: %s", key)
                 self.aktiv.add(key)

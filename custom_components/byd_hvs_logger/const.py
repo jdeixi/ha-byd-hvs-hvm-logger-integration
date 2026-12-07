@@ -49,9 +49,26 @@ CONF_ENERGY_OUT = "akku_energie_entladen"
 CONF_LOGS_DIR = "tageslogs_ordner"
 BYD_PREFIX = "byd"  # Anfang der Entitäts-IDs von byd_hvs, wie im Archiv
 
+# Adresse des Akkus (ab 0.9.0): eigene Einstellung. Bis 0.8.0 las die Integration sie bei jedem Lauf aus dem Eintrag
+# von byd_hvs. Jetzt steht sie in den eigenen Optionen; der Eintrag von byd_hvs dient nur noch als Vorschlag im Dialog
+# und einmal beim Umstieg einer bestehenden Installation (adresse.py).
+CONF_HOST = "akku_adresse"
+CONF_PORT = "akku_port"
+PORT_DEFAULT = 8080
+
+# Kennzahl-Sensoren über alle Zellen (ab 0.9.0, kennzahlen.py): feste Entitäts-IDs – so erwarten sie Karten, Blueprints
+# und Importer des Pakets (bisher aus helfer/byd_akku_zellen.yaml oder vier Template-Helfern).
+KENNZAHL_IDS = {
+    "zellen_spreizung": "sensor.akku_zellen_spreizung",
+    "schwaechste_zelle_abweichung": "sensor.akku_schwachste_zelle_abweichung",
+    "tiefste_zellspannung": "sensor.akku_tiefste_zellspannung",
+    "hoechste_zellspannung": "sensor.akku_hochste_zellspannung",
+}
+
 # Links aus den Hinweisen und Dialogen (ab 0.8.0). Sie gehen als Platzhalter in die Texte, nicht in die Übersetzungen;
 # die Sprungziele prüft tools/doku_links.py des Projekts mit. Sprache: die von Home Assistant (Deutsch, sonst Englisch).
 LINK_BYD = "/config/integrations/integration/byd_hvs"  # Seite von byd_hvs unter Geräte & Dienste
+LINK_EIGEN = "/config/integrations/integration/byd_hvs_logger"  # die eigene Seite (dort „Konfigurieren“)
 LINKS = {
     "de": {
         "l_schritt2": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger/blob/main/docs/anleitung.md#2-integration-byd_hvs-einrichten",

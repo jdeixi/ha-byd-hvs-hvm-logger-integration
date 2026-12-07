@@ -8,6 +8,10 @@ leben. Erkannt wird über Plattform und ``unique_id`` (``byd_<Seriennummer>_towe
 „Lebt“ heißt: byd_hvs hat die Entität in diesem Lauf wirklich angelegt. Ein Eintrag, den es nur noch im Register gibt
 (Zustand mit ``restored``), zählt nicht – so bleibt nach dem Ausschalten von „Module zusammenfassen“ kein falsches
 „gefunden“ stehen. Lebt noch gar kein Sensor von byd_hvs (Start, Akku nicht erreichbar), wird nichts beurteilt.
+
+Ab 0.9.0 dazu aus den **eigenen** Einstellungen: Fehlt die Adresse des Akkus, obwohl die Integration das BMS-Log selbst
+lesen soll? (Liest das Skript des Pakets oder ist das Lesen aus, wird die Adresse nicht gebraucht und nicht beurteilt.)
+Und: Gehört eine der vier festen IDs der Kennzahl-Sensoren einem Sensor, den es nur noch im Register gibt (verwaist)?
 """
 
 from __future__ import annotations
@@ -20,7 +24,9 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
-from .const import BYD_DOMAIN, LINK_BYD, LINKS
+from . import adresse as akku_adresse
+from .const import (BMS_DEFAULT, BMS_SERVICE, BYD_DOMAIN, CONF_BMS, CONF_BMS_SOURCE, DOMAIN, KENNZAHL_IDS, LINK_BYD,
+                    LINK_EIGEN, LINKS)
 
 _MODUL = re.compile(r"_tower\d+_module\d+$")
 _BALANCING = re.compile(r"_balancing_status_\d+$")
@@ -29,7 +35,9 @@ _BALANCING = re.compile(r"_balancing_status_\d+$")
 BYD_FEHLT = "byd_fehlt"
 MODULE_FEHLEN = "module_fehlen"
 BALANCING_AUS = "balancing_aus"
-HINWEISE = (BYD_FEHLT, MODULE_FEHLEN, BALANCING_AUS)
+ADRESSE_FEHLT = "adresse_fehlt"  # ab 0.9.0
+KENNZAHL_VERWAIST = "kennzahl_verwaist"  # ab 0.9.0
+HINWEISE = (BYD_FEHLT, MODULE_FEHLEN, BALANCING_AUS, ADRESSE_FEHLT, KENNZAHL_VERWAIST)
 
 JA, NEIN, OFFEN = "✓", "✗", "–"
 
@@ -47,9 +55,14 @@ class Befund:
     balancing_aus: tuple[str, ...]  # deaktivierte Balancing-Sensoren (Entitäts-IDs)
     sqlite: bool  # Tagesarchiv möglich: der Recorder schreibt in eine SQLite-Datei
     sqlite_grund: str | None
+    # Adresse des Akkus in den eigenen Einstellungen: True/False nur, wenn sie gebraucht wird (die Integration liest
+    # das BMS-Log selbst und das Lesen ist an); sonst None. Auch None, solange die Integration nicht eingerichtet ist.
+    adresse: bool | None = None
+    # Kennzahl-Sensoren (ab 0.9.0), deren feste ID einem fremden Sensor gehört, den es nur noch im Register gibt
+    kennzahlen_verwaist: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
-        return {**asdict(self), "balancing_aus": list(self.balancing_aus)}
+        return {**asdict(self), "balancing_aus": list(self.balancing_aus), "kennzahlen_verwaist": list(self.kennzahlen_verwaist)}
 
 
 def db_path(hass: HomeAssistant) -> tuple[str | None, str | None]:
@@ -73,12 +86,53 @@ def db_path(hass: HomeAssistant) -> tuple[str | None, str | None]:
 
 
 @callback
+def adresse_da(hass: HomeAssistant) -> bool | None:
+    """Steht die Adresse des Akkus in den eigenen Einstellungen? None = wird nicht gebraucht (oder nicht eingerichtet)."""
+    eigen = next((e for e in hass.config_entries.async_entries(DOMAIN) if not e.disabled_by), None)
+    if eigen is None:
+        return None
+    o = eigen.options
+    try:
+        stunden = int(o.get(CONF_BMS, BMS_DEFAULT) or 0)
+    except (TypeError, ValueError):
+        stunden = 0
+    quelle = o.get(CONF_BMS_SOURCE)
+    if quelle not in ("intern", "skript"):  # wie BmsScheduler.source: ohne Einstellung liest das Skript, wenn es da ist
+        quelle = "skript" if hass.services.has_service(*BMS_SERVICE) else "intern"
+    if quelle != "intern" or stunden <= 0:
+        return None
+    return akku_adresse.aus_optionen(o)[0] is not None
+
+
+@callback
+def kennzahlen_verwaist(hass: HomeAssistant) -> tuple[str, ...]:
+    """Feste IDs der Kennzahl-Sensoren, die einem fremden Sensor gehören, den es nur noch im Register gibt.
+
+    So sieht es aus, wenn das YAML-Paket ``byd_akku_zellen.yaml`` entfernt wurde: Die Einträge (mit ``unique_id``)
+    bleiben stehen, niemand liefert Werte, und die Integration belegt die ID nicht (kennzahlen.py). Ein deaktivierter
+    Sensor zählt nicht – das war eine Entscheidung des Nutzers.
+    """
+    register = er.async_get(hass)
+    out = []
+    for eid in KENNZAHL_IDS.values():
+        e = register.async_get(eid)
+        if e is None or e.platform == DOMAIN or e.disabled_by:
+            continue
+        st = hass.states.get(eid)
+        if st is not None and st.attributes.get("restored"):
+            out.append(eid)
+    return tuple(out)
+
+
+@callback
 def pruefen(hass: HomeAssistant) -> Befund:
     """Der Stand jetzt. Ändert nichts."""
     eintraege = [e for e in hass.config_entries.async_entries(BYD_DOMAIN) if not e.disabled_by]
     grund = db_path(hass)[1]
+    adr = adresse_da(hass)
+    verwaist = kennzahlen_verwaist(hass)
     if not eintraege:
-        return Befund(False, False, 0, 0, None, None, (), grund is None, grund)
+        return Befund(False, False, 0, 0, None, None, (), grund is None, grund, adr, verwaist)
     sensoren = lebend = module = balancing = 0
     aus: list[str] = []
     for e in er.async_get(hass).entities.values():
@@ -100,7 +154,7 @@ def pruefen(hass: HomeAssistant) -> Befund:
         if _MODUL.search(uid):
             module += 1
     return Befund(True, any(e.state is ConfigEntryState.LOADED for e in eintraege), sensoren, lebend,
-                  module if lebend else None, balancing, tuple(sorted(aus)), grund is None, grund)
+                  module if lebend else None, balancing, tuple(sorted(aus)), grund is None, grund, adr, verwaist)
 
 
 def hinweise(b: Befund) -> set[str]:
@@ -112,6 +166,10 @@ def hinweise(b: Befund) -> set[str]:
         out.add(MODULE_FEHLEN)
     if b.balancing_aus:
         out.add(BALANCING_AUS)
+    if b.adresse is False:  # erst, wenn byd_hvs da ist: vorher zählt nur „byd_hvs fehlt“ (und der Dialog schlägt sie dann vor)
+        out.add(ADRESSE_FEHLT)
+    if b.kennzahlen_verwaist:
+        out.add(KENNZAHL_VERWAIST)
     return out
 
 
@@ -127,6 +185,7 @@ def zeichen(b: Befund) -> dict[str, str]:
 
 
 def links(hass: HomeAssistant) -> dict[str, str]:
-    """Links für die Texte (Platzhalter l_…): Seite von byd_hvs und die Anleitung in der Sprache von Home Assistant."""
+    """Links für die Texte (Platzhalter l_…): Seite von byd_hvs, die eigene Seite und die Anleitung in der Sprache
+    von Home Assistant."""
     sprache = "de" if str(hass.config.language or "").lower().startswith("de") else "en"
-    return {"l_byd": LINK_BYD, **LINKS[sprache]}
+    return {"l_byd": LINK_BYD, "l_eigen": LINK_EIGEN, **LINKS[sprache]}
