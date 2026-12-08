@@ -60,10 +60,11 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import adresse, archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health, pruefung
-from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES, BMS_DB_NEW,
-                    BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_SERVICE, BMSLOG_FILE, BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS,
-                    BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_POLL, CONF_PORT,
-                    DATA_DIR, DOMAIN, POLL_MAX, POLL_MIN)
+from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES,
+                    BMS_DB_NEW, BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_RETRY_MIN, BMS_SERVICE, BMSLOG_FILE,
+                    BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS, BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN,
+                    CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_POLL, CONF_PORT, DATA_DIR, DOMAIN, POLL_MAX,
+                    POLL_MIN)
 from .hinweise import Hinweise, alle_entfernen
 from .kennzahlen import Kennzahlen
 
@@ -198,6 +199,9 @@ class BmsScheduler(_Listeners):
         self.hours = 0
         self.last: datetime | None = None
         self.reading = False  # liest gerade (dann pausiert die Abfrage – sonst verbindet sich byd_hvs dazwischen)
+        # nach einem Fehlschlag einmal früher erneut (B-051, ab 0.10.2): sonst kam der nächste Versuch erst nach dem
+        # vollen Intervall (z. B. 3 h), weil `last` schon beim Start eines Laufs gespeichert wird
+        self.retry_at: datetime | None = None
         self.summary: dict | None = None  # Zusammenfassung wie `byd_bmslog.py ha` (Sensor „letzte Kalibrierung“)
         self.result: str | None = None
         self.db_path = ""
@@ -259,7 +263,8 @@ class BmsScheduler(_Listeners):
     def next_run(self) -> datetime | None:
         if not self.hours:
             return None
-        return (self.last + timedelta(hours=self.hours)) if self.last else dt_util.utcnow()
+        nxt = (self.last + timedelta(hours=self.hours)) if self.last else dt_util.utcnow()
+        return min(nxt, self.retry_at) if self.retry_at else nxt
 
     @callback
     def apply(self, hours: int | float) -> None:
@@ -320,6 +325,7 @@ class BmsScheduler(_Listeners):
             _LOGGER.warning("Adresse des Akkus fehlt – unter Geräte & Dienste → BYD HVS/HVM Logger → „Konfigurieren“ eintragen")
             return False
         async with self._run_lock:
+            was_retry, self.retry_at = self.retry_at is not None, None
             self.reading = True
             self.last = dt_util.utcnow()
             await self._store.async_save({"last": self.last.isoformat()})
@@ -333,7 +339,11 @@ class BmsScheduler(_Listeners):
             self.result = res.get("result")
             if res.get("summary") is not None:
                 self.summary = res["summary"]
-            (_LOGGER.info if res.get("ok") or res.get("skipped") else _LOGGER.warning)("BMS-Log: %s", self.result)
+            failed = not (res.get("ok") or res.get("skipped"))
+            if failed and not was_retry and self.hours:  # nur einmal – ein Akku, der lange nicht antwortet, wird nicht dauernd gefragt
+                self.retry_at = dt_util.utcnow() + timedelta(minutes=BMS_RETRY_MIN)
+            (_LOGGER.info if not failed else _LOGGER.warning)("BMS-Log: %s%s", self.result,
+                                                               f" – neuer Versuch in {BMS_RETRY_MIN} min" if self.retry_at else "")
             self._notify()
         return True
 

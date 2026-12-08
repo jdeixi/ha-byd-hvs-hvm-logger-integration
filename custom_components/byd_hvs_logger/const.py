@@ -26,6 +26,7 @@ CONF_BMS_SOURCE = "bmslog_quelle"
 BMS_SOURCES = ["intern", "skript"]
 BMS_DB_OLD = "byd_bmslog.db"  # so legt es das Paket-Skript unter /config an – wird weiterverwendet, nicht verschoben
 BMS_DB_NEW = "byd_hvs_logger/bmslog/byd_bmslog.db"
+BMS_RETRY_MIN = 30  # nach einem fehlgeschlagenen Lesen einmal so viele Minuten später erneut (ab 0.10.2)
 BMS_PAGES = 25  # je Lauf höchstens so viele Seiten (à 20 Einträge) – wie im Paket
 
 # Tagesarchiv schreiben (ab 0.4.0): „intern“ = die Integration selbst (archiv_core.py, erzeugt aus dem Paket-Skript),
