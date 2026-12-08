@@ -84,7 +84,15 @@ Dateien weg, aufgebaut wie die Tageslogs des „BYD-Logger mit Ladeleistungsbegr
 Logs einer HVS 12,8). Der BYD-Logger lädt sie über „Logdatei laden“ → `JJJJMMTT_BATT.log` (getestet mit einem Tag einer
 HVS 12,8).
 
-- **Voraussetzung:** bisher nur **HVS mit einem Turm**. Bei HVM oder mehreren Türmen lehnt der Dialog den Ordner ab.
+- **Voraussetzung:** **HVS mit 1–3 Türmen** (mehrere ab 0.10.0). Bei HVM oder mehr als drei Türmen lehnt der Dialog
+  den Ordner ab.
+- **Mehrere Türme (ab 0.10.0):** je Turm ein eigenes Paar `…_BYD_BMS2.log` / `…_BYD_BMS2_SEC.log` usw. (dazu
+  `…_BYD_BMS2_HA.log`), aufgebaut wie bei einem Turm, Zellen und Module je Turm ab 1; `BATT.log` nennt alle. Alle
+  Dateien eines Tages haben dieselben Zeitstempel (eine Zeile nur, wenn alle Türme vollständig sind). Leistung von der
+  Anlage, Spannung, Strom, Temperatur und Ausgangsspannung vom Turm. Vorlage: Dateien des BYD-Loggers von einem HVS mit
+  2 Türmen; 3 Türme abgeleitet. **Noch an keiner echten Anlage mit mehreren Türmen gelaufen**; die Entitäts-IDs für
+  Turm 2/3 sind aus dem Namensmuster von byd_hvs erschlossen; ob der BYD-Logger die Dateien lädt, ist offen. Bei einem
+  Turm ändert sich nichts.
 - **Einschalten:** Konfigurieren → „Tageslogs – Ordner“ → den vollständigen Pfad **eintippen** (ein Textfeld, keine
   Auswahl). Leer = aus. Gilt, wenn die Integration das Archiv schreibt.
 - **Ordner:** Es muss ihn schon geben.
@@ -132,9 +140,12 @@ HVS 12,8).
   Ausgleichs-Worts gespiegelt (innerhalb von je 16 Zellen: Zelle 1 ↔ 16, 2 ↔ 15 …). Ab 0.8.1 stehen dort die Register,
   wie der BYD-Logger sie schreibt. Schon geschriebene Tage schreibt der nächste Nachtlauf einmal neu, soweit Home
   Assistant ihren Verlauf noch ganz hat (meist 10 Tage); ältere Dateien bleiben, wie sie sind.
-- **Grenzen:** bisher nur HVS mit einem Turm (für HVM/HVL und mehrere Türme fehlt eine Vorlage aus dem Logger), nur
-  SQLite. Nötig sind diese Sensoren von byd_hvs: Leistung, Strom, Akku- und Ausgangsspannung, Temperatur min/max, vom
-  Turm `soc_diagnosis`, `min_cell_voltage_mv`, `max_cell_voltage_mv`, `charge_total`, `discharge_total`.
+- **Grenzen:** nur HVS mit 1–3 Türmen (für HVM/HVL fehlt eine Vorlage aus dem Logger; Türme mit verschieden vielen
+  Modulen gehen nicht), nur SQLite. Nötig sind diese Sensoren von byd_hvs: Leistung, Strom, Akku- und Ausgangsspannung, Temperatur min/max, vom
+  Turm `soc_diagnosis`, `min_cell_voltage_mv`, `max_cell_voltage_mv`, `charge_total`, `discharge_total`. Bei 2–3 Türmen
+  statt Strom, Akku- und Ausgangsspannung und Temperatur der Anlage die des Turms (`tower_<t>_battery_voltage`,
+  `…_current`, `…_temperature_min_cell`, `…_temperature_max_cell`, `…_output_voltage`; ob byd_hvs sie eingeschaltet
+  anlegt, ist bei mehreren Türmen nicht geprüft).
 
 ## Akku-Energie vom Wechselrichter (ab 0.5.0)
 
@@ -336,7 +347,7 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   "Integration" is enough: the package automation (package 1.9.0 or later) sees `archiv_quelle: intern` and does
   nothing; then `/config/scripts/akku_archiv.py` and `/config/packages/akku_archiv.yaml` can go (restart HA). An older
   `akku_archiv.yaml` (up to package 1.8.0) does not check this – remove or replace it when switching.
-- **Daily logs in the BYD-Logger format** (from 0.7.0, optional, default off; HVS with one tower only so far):
+- **Daily logs in the BYD-Logger format** (from 0.7.0, optional, default off; HVS with 1–3 towers, several from 0.10.0):
   option "Daily logs – folder" (type the full path; the folder must exist, e.g. a network share mounted in HA under
   `/share/<name>`; with Home Assistant Container (Docker) mount the share on the host, pass the folder to the
   container as a volume, e.g. `/mnt/nas/akkulogs:/media/akkulogs`, and enter a subfolder as the container sees it,
@@ -357,8 +368,13 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   logger: ~20 s instead of ~11 s, balancing words 11 and 12 are 0, FWA = FWB. Up to 0.8.0 the bits of each balancing
   word in `…_BYD_BMS1_SEC.log` were mirrored (within each group of 16 cells); 0.8.1 writes the registers as the logger
   does and rewrites days already written once, as far as Home Assistant still has their full history. The header line contains the battery's
-  serial number: do not share the files publicly. HVS with one tower only so far; only when the integration writes the
-  archive. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
+  serial number: do not share the files publicly. HVS with 1–3 towers; only when the integration writes the
+  archive. With 2 or 3 towers (from 0.10.0) every tower gets its own `…_BYD_BMS<t>.log` / `…_SEC.log` / `…_HA.log`,
+  all with the same time stamps (a row only when all towers are complete); power is the system's, voltage, current,
+  temperature and output voltage the tower's (`tower_<t>_battery_voltage`, `…_current`, `…_temperature_min_cell`,
+  `…_temperature_max_cell`, `…_output_voltage` – whether byd_hvs creates them enabled is not checked). Modelled on BYD-Logger files of an HVS with 2 towers, 3 towers derived;
+  **not yet run on a real system with several towers**, tower 2/3 entity IDs inferred, loading in the BYD-Logger
+  untested. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
 - **Key-figure sensors** (from 0.9.0): four sensors across all cells – cell spread (`sensor.akku_zellen_spreizung`, mV),
   weakest cell deviation (`sensor.akku_schwachste_zelle_abweichung`, lowest cell minus the median of all cells, mV),
   lowest and highest cell voltage (`sensor.akku_tiefste_zellspannung`, `sensor.akku_hochste_zellspannung`, V). They

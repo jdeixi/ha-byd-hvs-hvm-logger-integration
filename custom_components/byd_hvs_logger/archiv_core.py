@@ -653,8 +653,14 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
 #   JJJJMMTT_BYD_BMS1.log      date SOC P U I tmin tmax Uc_delta Uc_min Uc_max Uc_av Um_Av1…n Ucell1…N, Zeilen enden mit Tab
 #   JJJJMMTT_BYD_BMS1_SEC.log  date Ulink E_charged E_discharged BAL0…BAL9, die Zeilen haben 12 Worte, kein Tab am Ende
 #   JJJJMMTT_BYD_BMS1_HA.log   Zusatz (nicht vom BYD-Logger): was HA mehr weiß – Temperatur je Fühler, SOH, Zustand …
-# ASCII, Zeilenende LF, Tabulator, drei Kopfzeilen, Zeit = Ortszeit ohne Zone. Bisher nur für HVS mit einem Turm –
-# für HVM/HVL und mehrere Türme gibt es keine Vorlage aus dem BYD-Logger, dort wird nichts geschrieben.
+# ASCII, Zeilenende LF, Tabulator, drei Kopfzeilen, Zeit = Ortszeit ohne Zone. Für HVS mit 1–3 Türmen; für HVM/HVL gibt
+# es keine Vorlage aus dem BYD-Logger, dort wird nichts geschrieben.
+# Mehrere Türme (ab Paket 1.35.0, Vorlage: Dateien des BYD-Loggers von einem HVS mit 2 Türmen, siehe B-036): je Turm ein
+# eigenes Paar …_BYD_BMS{t}.log / …_BYD_BMS{t}_SEC.log (+ …_BYD_BMS{t}_HA.log), aufgebaut wie bei einem Turm, Zellen und
+# Module zählen je Turm ab 1. Alle Dateien eines Tages haben dieselben Zeitstempel: Eine Zeile gibt es nur, wenn alle
+# Türme vollständig sind. P ist die Leistung der Anlage (in allen Dateien gleich), U, I, tmin, tmax und Ulink sind die
+# Werte des Turms (LOGS_TOWER). BATT.log: NUMBMS = Zahl der Türme, NMODULES = Module je Turm. Drei Türme sind daraus
+# abgeleitet (Platz dafür steht in jeder BATT.log), nie an einer echten Anlage gesehen; byd_hvs liest höchstens drei.
 LOGS_LEDGER = "tageslogs.json"  # Merkliste im Archivordner: welche Logger-Dateien dieses Skript geschrieben hat
 LOGS_GAP = 4.0                  # Zeitstempel bis 4 s nach dem ersten einer Abfrage gehören zur selben Abfrage
 LOGS_KEEP = 60                  # so viele Tage je Zielordner in der Merkliste behalten
@@ -680,12 +686,22 @@ LOGS_TICK = ("charge_total", "discharge_total", "eta", "max_voltage", "min_volta
              "error_string", "param_t", "tower_{t}_battery_voltage", "tower_{t}_current", "tower_{t}_eta",
              "tower_{t}_output_voltage", "tower_{t}_state_string", "tower_{t}_temperature_max_cell",
              "tower_{t}_temperature_min_cell")
+# Ab 2 Türmen: diese Spalten je Turm statt von der Anlage (BMU). Bei einem Turm bleibt es bei der Anlage – sonst wären
+# alle schon geschriebenen Tage nicht mehr byte-gleich (die BMU liest zu einem etwas anderen Zeitpunkt).
+LOGS_TOWER = {"u": "tower_{t}_battery_voltage", "i": "tower_{t}_current", "tmin": "tower_{t}_temperature_min_cell",
+              "tmax": "tower_{t}_temperature_max_cell", "ulink": "tower_{t}_output_voltage"}
+LOGS_MAX_TOWERS = 3  # Platz in BATT.log (BMSLOG1…3); die Bibliothek von byd_hvs liest höchstens drei Türme
 
 
-def logs_entities(prefix="byd", t=1):
-    """Sensoren von byd_hvs für die Tageslogs: ({Schlüssel: entity_id} für Spalten und Kopf, [entity_id] nur Zeitbasis)."""
-    ids = {k: f"sensor.{prefix}_{n.format(t=t)}" for k, n in LOGS_NEED + LOGS_MORE}
-    return ids, [f"sensor.{prefix}_{n.format(t=t)}" for n in LOGS_TICK]
+def logs_entities(prefix="byd", t=1, multi=False):
+    """Sensoren von byd_hvs für die Tageslogs: ({Schlüssel: entity_id} für Spalten und Kopf, [entity_id] nur Zeitbasis).
+    multi: Anlage mit mehreren Türmen – U, I, tmin, tmax und Ulink vom Turm t (LOGS_TOWER), die nicht mehr in der Zeitbasis."""
+    names = dict(LOGS_NEED + LOGS_MORE)
+    if multi:
+        names.update(LOGS_TOWER)
+    ids = {k: f"sensor.{prefix}_{n.format(t=t)}" for k, n in names.items()}
+    tick = [n for n in LOGS_TICK if not (multi and n in LOGS_TOWER.values())]
+    return ids, [f"sensor.{prefix}_{n.format(t=t)}" for n in tick]
 
 
 def logs_bal_words(hexs, n_words=12):
@@ -713,95 +729,127 @@ def _logs_at(tv, t):
 
 
 def logger_day(d, mods, vals, a, b, battery=None, extra=True):
-    """Ein Tag im Format des BYD-Loggers – unabhängig von der Quelle (HA-Datenbank oder gesicherte Rohwerte).
+    """Ein Tag im Format des BYD-Loggers für einen Turm – unabhängig von der Quelle (HA-Datenbank oder gesicherte Rohwerte).
     mods: je Modul [(Zeit, Attribute des Modul-Sensors oder None)]; vals: {Schlüssel: [(Zeit, Zustand oder None)]} mit
     den Schlüsseln aus LOGS_NEED und LOGS_MORE, weitere Schlüssel zählen nur für die Zeitbasis. None = nicht verfügbar
     (so wird nichts über einen Ausfall hinweg weitergetragen). a, b: Tagesgrenzen (Unix-s); Werte vor a sind Startwerte.
     battery: fertige Kopfzeile „Battery  : …“ (sonst aus dem Sensor serial_number).
-
-    Abfragen erkennen: HA speichert nur Änderungen. Alle Zeitstempel des Tages zusammen; was näher als LOGS_GAP am
-    Beginn einer Abfrage liegt, ist dieselbe Abfrage, die Zeile bekommt deren letzten Zeitstempel. Eine Zeile gibt es
-    nur, wenn alle Module und alle Werte aus LOGS_NEED da sind.
     Ergebnis: {"files": {Dateiname: Text} (leer ohne Zeile; BATT.log zuletzt), "n": Zeilen, "polls": Abfragen,
                "per": Zellen je Modul, "miss": Schlüssel aus LOGS_NEED, die den ganzen Tag fehlen}"""
+    r = logger_towers(d, [(mods, vals)], a, b, battery, extra)
+    r["miss"] = [k for _, k in r["miss"]]
+    return r
+
+
+def logger_towers(d, towers, a, b, battery=None, extra=True):
+    """Ein Tag im Format des BYD-Loggers für 1–3 Türme. towers: [(mods, vals)] je Turm, Turm 1 zuerst (wie bei logger_day;
+    bei mehreren Türmen mit der Zuordnung aus logs_entities(…, multi=True)). Kopf und BATT.log kommen aus den Werten von
+    Turm 1 (Seriennummer, Firmware gelten für die Anlage).
+
+    Abfragen erkennen: HA speichert nur Änderungen. Alle Zeitstempel des Tages (aller Türme) zusammen; was näher als
+    LOGS_GAP am Beginn einer Abfrage liegt, ist dieselbe Abfrage, die Zeile bekommt deren letzten Zeitstempel. Eine Zeile
+    gibt es nur, wenn bei **allen** Türmen alle Module und alle Werte aus LOGS_NEED da sind und alle Türme gleich viele
+    Zellen je Modul haben – dann stehen in allen Dateien dieselben Zeitstempel (wie beim BYD-Logger). Türme mit verschieden
+    vielen Modulen: keine Dateien (dafür gibt es in BATT.log nur einen Wert NMODULES).
+    Ergebnis wie logger_day, aber "miss": [(Turm, Schlüssel)]."""
     key = d.strftime("%Y%m%d")
-    MT = [([t for t, _ in s], [v for _, v in s]) for s in mods]
-    VT = {k: ([t for t, _ in s], [v for _, v in s]) for k, s in vals.items()}
-    ts = sorted({t for T, _ in MT for t in T if a <= t < b} | {t for T, _ in VT.values() for t in T if a <= t < b})
+    TW = [([([t for t, _ in s], [v for _, v in s]) for s in mods], {k: ([t for t, _ in s], [v for _, v in s]) for k, s in vals.items()})
+          for mods, vals in towers]
+    ts = sorted({t for MT, VT in TW for T in [x for x, _ in MT] + [x for x, _ in VT.values()] for t in T if a <= t < b})
     polls = []
     for t in ts:
         if polls and t - polls[-1][0] < LOGS_GAP:
             polls[-1][1] = t
         else:
             polls.append([t, t])
-    need, seen = [k for k, _ in LOGS_NEED], set()
-    n_mod, per, n_temp = len(mods), 0, 0
-    bms, sec, ha = [], [], []
+    need, nt = [k for k, _ in LOGS_NEED], len(TW)
+    seen = [set() for _ in TW]
+    n_mods = [len(MT) for MT, _ in TW]
+    n_mod, per, n_temp = n_mods[0] if n_mods else 0, 0, [0] * nt
+    bms, sec, ha = [[] for _ in TW], [[] for _ in TW], [[] for _ in TW]
+    res = {"files": {}, "n": 0, "polls": len(polls), "per": 0, "miss": []}
+    if not TW or len(set(n_mods)) > 1:
+        return res
     for _, t in polls:
-        v = {k: num(_logs_at(VT[k], t)) if k in VT else None for k in need}
-        seen.update(k for k, x in v.items() if x is not None)
-        ms = [_logs_at(tv, t) for tv in MT]
-        if not ms or any(m is None for m in ms) or any(x is None for x in v.values()):
+        rows = []
+        for i, (MT, VT) in enumerate(TW):
+            v = {k: num(_logs_at(VT[k], t)) if k in VT else None for k in need}
+            seen[i].update(k for k, x in v.items() if x is not None)
+            rows.append((v, [_logs_at(tv, t) for tv in MT]))
+        if any(not ms or any(m is None for m in ms) or any(x is None for x in v.values()) for v, ms in rows):
             continue
         try:
-            mv = [float(c) for m in ms for c in m["cell_voltages"]]
-            cells = [c / 1000 for c in mv]
-            avg = [(float(m["avg_voltage"]) if m.get("avg_voltage") is not None
-                    else sum(float(c) for c in m["cell_voltages"]) / len(m["cell_voltages"])) / 1000 for m in ms]
+            calc = []
+            for v, ms in rows:
+                mv = [float(c) for m in ms for c in m["cell_voltages"]]
+                avg = [(float(m["avg_voltage"]) if m.get("avg_voltage") is not None
+                        else sum(float(c) for c in m["cell_voltages"]) / len(m["cell_voltages"])) / 1000 for m in ms]
+                calc.append((mv, [c / 1000 for c in mv], avg))
         except (TypeError, ValueError):
             continue
-        if min(cells) < 1.0 or len(cells) % n_mod or (per and len(cells) != n_mod * per):
+        if any(min(cells) < 1.0 or len(cells) % n_mod or (per and len(cells) != n_mod * per) for _, cells, _ in calc):
             continue
-        per = per or len(cells) // n_mod
+        if len({len(cells) for _, cells, _ in calc}) > 1:
+            continue  # Türme mit verschieden vielen Zellen je Modul: keine Zeile
+        per = per or len(calc[0][1]) // n_mod
         stamp = (datetime.fromtimestamp(t, TZ) if TZ else datetime.fromtimestamp(t)).strftime("%Y-%m-%d %H:%M:%S")
-        lo, hi = v["lo"] / 1000, v["hi"] / 1000
-        # Uc_av: Mittel aus den ganzen Millivolt, kaufmännisch gerundet. Die Summe der Volt-Werte hinge in der letzten Stelle
-        # von der Python-Version ab (sum() rechnet ab 3.12 genauer) – Skript und Integration schrieben dann bei genau
-        # „halben“ Millivolt verschiedene Werte.
-        f = [stamp, _logs_f(v["soc"], 1), _logs_f(v["p"], 1), _logs_f(v["u"], 1), _logs_f(v["i"], 2), _logs_f(v["tmin"], 1),
-             _logs_f(v["tmax"], 1), _logs_f(hi - lo, 3), _logs_f(lo, 3), _logs_f(hi, 3), _logs_f(int(sum(mv) / len(mv) + 0.5) / 1000, 3)]
-        f += [_logs_f(x, 3) for x in avg] + [_logs_f(c, 3) for c in cells]
-        bms.append("\t".join(f) + "\t")
-        sec.append("\t".join([stamp, _logs_f(v["ulink"], 1), _logs_f(v["ech"], 3), _logs_f(v["edis"], 3)]
-                             + [str(w) for w in logs_bal_words(_logs_at(VT["bal"], t) if "bal" in VT else None)]))
-        if extra:
-            temps = [x for m in ms for x in (m.get("cell_temperatures") if isinstance(m.get("cell_temperatures"), list) else [])]
-            if not ha:
-                n_temp = len(temps)
-            raw = [_logs_at(VT[k], t) if k in VT else None for k, _, _ in LOGS_HA]
-            ha.append("\t".join([stamp] + [s.strip() if isinstance(s, str) and num(s) is not None else "" for s in raw]
-                                + ["%g" % float(x) if num(x) is not None else "" for x in (temps + [None] * n_temp)[:n_temp]]))
-    res = {"files": {}, "n": len(bms), "polls": len(polls), "per": per, "miss": [k for k in need if k not in seen]}
-    if not bms:
+        for i, ((v, ms), (mv, cells, avg)) in enumerate(zip(rows, calc)):
+            VT = TW[i][1]
+            lo, hi = v["lo"] / 1000, v["hi"] / 1000
+            # Uc_av: Mittel aus den ganzen Millivolt, kaufmännisch gerundet. Die Summe der Volt-Werte hinge in der letzten
+            # Stelle von der Python-Version ab (sum() rechnet ab 3.12 genauer) – Skript und Integration schrieben dann bei
+            # genau „halben“ Millivolt verschiedene Werte.
+            f = [stamp, _logs_f(v["soc"], 1), _logs_f(v["p"], 1), _logs_f(v["u"], 1), _logs_f(v["i"], 2), _logs_f(v["tmin"], 1),
+                 _logs_f(v["tmax"], 1), _logs_f(hi - lo, 3), _logs_f(lo, 3), _logs_f(hi, 3), _logs_f(int(sum(mv) / len(mv) + 0.5) / 1000, 3)]
+            f += [_logs_f(x, 3) for x in avg] + [_logs_f(c, 3) for c in cells]
+            bms[i].append("\t".join(f) + "\t")
+            sec[i].append("\t".join([stamp, _logs_f(v["ulink"], 1), _logs_f(v["ech"], 3), _logs_f(v["edis"], 3)]
+                                    + [str(w) for w in logs_bal_words(_logs_at(VT["bal"], t) if "bal" in VT else None)]))
+            if extra:
+                temps = [x for m in ms for x in (m.get("cell_temperatures") if isinstance(m.get("cell_temperatures"), list) else [])]
+                if not ha[i]:
+                    n_temp[i] = len(temps)
+                raw = [_logs_at(VT[k], t) if k in VT else None for k, _, _ in LOGS_HA]
+                ha[i].append("\t".join([stamp] + [s.strip() if isinstance(s, str) and num(s) is not None else "" for s in raw]
+                                       + ["%g" % float(x) if num(x) is not None else "" for x in (temps + [None] * n_temp[i])[:n_temp[i]]]))
+    res.update(n=len(bms[0]), per=per, miss=[(i + 1, k) for i in range(nt) for k in need if k not in seen[i]])
+    if not bms[0]:
         return res
-    end = lambda k: _logs_at(VT[k], b) if k in VT else None  # noqa: E731 – Stand am Tagesende
+    VT1 = TW[0][1]
+    end = lambda k: _logs_at(VT1[k], b) if k in VT1 else None  # noqa: E731 – Stand am Tagesende
     if battery is None:
         s = re.sub(r"[^A-Za-z0-9-]", "x", str(end("serial") or ""))
         battery = "Battery  : " + s + "x" * max(0, 24 - len(s))  # wie der BYD-Logger: auf 24 Zeichen mit x aufgefüllt
     fw = lambda k: re.sub(r"[^0-9A-Za-z.]", "", str(end(k) or "").lstrip("Vv").split("-")[0])  # noqa: E731 – „V3.27-B“ → 3.27
-    head = ["created  : " + bms[0][:19], battery, "B-Typ    : 2"]
+    head = ["created  : " + bms[0][0][:19], battery, "B-Typ    : 2"]
     h1 = (["date", "SOC", "P", "U", "I", "tmin", "tmax", "Uc_delta", "Uc_min", "Uc_max", "Uc_av"]
           + [f"Um_Av{i + 1}" for i in range(n_mod)] + [f"Ucell{i + 1}" for i in range(n_mod * per)])
     h2 = ["date", "Ulink", "E_charged", "E_discharged"] + [f"BAL{i}" for i in range(10)]
-    out = {f"{key}_BYD_BMS1.log": head + ["\t".join(h1) + "\t"] + bms, f"{key}_BYD_BMS1_SEC.log": head + ["\t".join(h2)] + sec}
-    if extra:
-        h3 = ["date"] + [name for _, _, name in LOGS_HA] + [f"Tcell{i + 1}" for i in range(n_temp)]
-        out[f"{key}_BYD_BMS1_HA.log"] = head + ["\t".join(h3)] + ha
+    out = {}
+    for i in range(nt):
+        out[f"{key}_BYD_BMS{i + 1}.log"] = head + ["\t".join(h1) + "\t"] + bms[i]
+        out[f"{key}_BYD_BMS{i + 1}_SEC.log"] = head + ["\t".join(h2)] + sec[i]
+        if extra:
+            h3 = ["date"] + [name for _, _, name in LOGS_HA] + [f"Tcell{j + 1}" for j in range(n_temp[i])]
+            out[f"{key}_BYD_BMS{i + 1}_HA.log"] = head + ["\t".join(h3)] + ha[i]
     # HA kennt nur den aktiven Firmware-Stand des Steuergeräts: FWA und FWB sind gleich
-    out[f"{key}_BATT.log"] = ["[BATTERY]", "NUMBMS=1", "BTYPE=btHVS", f"NMODULES={n_mod}", "FWA=" + fw("fwbmu"), "FWB=" + fw("fwbmu"),
-                              "FWBMS=" + fw("fwbms"), f"BMSLOG1={key}_BYD_BMS1.log", f"BMSEXTRALOG1={key}_BYD_BMS1_SEC.log",
-                              "BMSLOG2=", "BMSEXTRALOG2=", "BMSLOG3=", "BMSEXTRALOG3="]
+    slots = [x for j in range(1, LOGS_MAX_TOWERS + 1) for x in (
+        (f"BMSLOG{j}={key}_BYD_BMS{j}.log", f"BMSEXTRALOG{j}={key}_BYD_BMS{j}_SEC.log") if j <= nt else (f"BMSLOG{j}=", f"BMSEXTRALOG{j}="))]
+    out[f"{key}_BATT.log"] = ["[BATTERY]", f"NUMBMS={nt}", "BTYPE=btHVS", f"NMODULES={n_mod}", "FWA=" + fw("fwbmu"), "FWB=" + fw("fwbmu"),
+                              "FWBMS=" + fw("fwbms")] + slots
     res["files"] = {name: "\n".join(lines) + "\n" for name, lines in out.items()}
-    res["first"], res["last"] = bms[0][:19], bms[-1][:19]
+    res["first"], res["last"] = bms[0][0][:19], bms[0][-1][:19]
     return res
 
 
-def logs_load(con, prefix, t, eids, a, b, live=None, carry=None):
-    """Reihen eines Tages aus der HA-Datenbank für logger_day: (mods, vals).
+def logs_load(con, prefix, t, eids, a, b, live=None, carry=None, multi=False):
+    """Reihen eines Tages aus der HA-Datenbank für logger_day / logger_towers: (mods, vals) des Turms t (multi: Anlage
+    mit mehreren Türmen, Zuordnung aus logs_entities).
     HA löscht nach der Aufbewahrungszeit (meist 10 Tage) auch den letzten Stand eines Sensors, der sich seither nicht
     geändert hat (Akku im Winter in Ruhe: Leistung 0, Temperatur gleich). Dann fehlt der Startwert des Tages; er kommt
       live:  {entity_id: (Zustand jetzt, seit wann unverändert in Unix-s)} – gilt für alle Zeiten danach (Integration)
-      carry: {"t": Tagesbeginn, "v": {Schlüssel: Wert}} – Stand am Ende des Vortags aus dem vorigen Lauf (Merkliste)."""
+      carry: {"t": Tagesbeginn, "v": {Schlüssel: Wert}} – Stand am Ende des Vortags aus dem vorigen Lauf (Merkliste),
+             für diesen Turm (siehe _logs_carry)."""
     ok = lambda s: None if s in LOGS_BAD else s  # noqa: E731
     mods = []
     for eid in eids:
@@ -824,7 +872,7 @@ def logs_load(con, prefix, t, eids, a, b, live=None, carry=None):
                     at = None
             ser.append((ts, at))
         mods.append(ser)
-    ids, tick = logs_entities(prefix, t)
+    ids, tick = logs_entities(prefix, t, multi)
     vals = {}
     for k, eid in list(ids.items()) + [(e, e) for e in tick]:
         ser = [(ts, ok(s)) for ts, s, _ in rows(con, eid, a, b)]
@@ -927,6 +975,23 @@ def _logs_have(dirp, names, e):
     return "fertig" if full and e.get("ok") and int(e.get("r") or 1) >= LOGS_REV else "eigen"
 
 
+def _logs_carry(c, t, n):
+    """Stand am Ende des Vortags (Merkliste "carry") für Turm t bei n Türmen: {"t", "v"} oder None.
+    Ein Turm: {"t", "v"} wie bis Paket 1.34.0. Mehrere: dazu "n" (Zahl der Türme) und "vt": {"2": {…}, "3": {…}}.
+    Ein Eintrag aus einer anderen Turmzahl gilt nur für Turm 1 und ohne die Spalten, die dann anders zugeordnet sind
+    (LOGS_TOWER: bei einem Turm Werte der Anlage, bei mehreren die des Turms)."""
+    if not isinstance(c, dict):
+        return None
+    m = int(c.get("n") or 1)
+    if m == n:
+        v = c.get("v") if t == 1 else (c.get("vt") or {}).get(str(t))
+    elif t == 1:
+        v = {k: x for k, x in (c.get("v") or {}).items() if k not in LOGS_TOWER}
+    else:
+        v = None
+    return {"t": c.get("t", 0), "v": v} if isinstance(v, dict) else None
+
+
 def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget=None, extra=True):
     """Tageslogs für `days` (älteste zuerst) in den Ordner `logs` schreiben, soweit sie dort fehlen oder von diesem Skript
     stammen und unvollständig sind (heute „bis jetzt“). Ergebnis: (geschrieben [Text], Hinweise [Text], Warnung oder None).
@@ -934,12 +999,19 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
     dirp, why = logs_target(logs, out, db)
     if why:
         return [], [], "Tageslogs: " + why
-    if len(layout) != 1:
-        return [], [], f"Tageslogs: im Format des BYD-Loggers bisher nur für einen Turm (hier {len(layout)})"
-    (t, eids), = layout.items()
-    ids, _ = logs_entities(prefix, t)
-    gone = [ids[k] for k, _ in LOGS_NEED if ids[k] not in (live or {})
-            and not con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (ids[k],)).fetchone()]
+    tw = sorted(layout)
+    if len(tw) > LOGS_MAX_TOWERS:
+        return [], [], f"Tageslogs: im Format des BYD-Loggers höchstens {LOGS_MAX_TOWERS} Türme (hier {len(tw)})"
+    if tw != list(range(1, len(tw) + 1)):
+        return [], [], "Tageslogs: Türme nicht lückenlos ab 1 (" + ", ".join(map(str, tw)) + ")"
+    if len({len(layout[x]) for x in tw}) > 1:
+        return [], [], ("Tageslogs: Türme mit verschieden vielen Modulen (" + ", ".join(str(len(layout[x])) for x in tw)
+                        + ") – dafür gibt es im Format des BYD-Loggers keinen Platz")
+    multi = len(tw) > 1
+    IDS = {x: logs_entities(prefix, x, multi)[0] for x in tw}
+    ids = IDS[1]
+    gone = list(dict.fromkeys(e for x in tw for k, _ in LOGS_NEED for e in [IDS[x][k]] if e not in (live or {})
+                              and not con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (e,)).fetchone()))
     if gone:
         return [], [], "Tageslogs: Sensoren fehlen (in byd_hvs deaktiviert?): " + ", ".join(gone)
     led = _logs_ledger(out)
@@ -947,8 +1019,8 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
     start, done, notes, warn, dirty = time.time(), [], [], None, False
     for d in sorted(days):
         key = d.strftime("%Y%m%d")
-        names = ([f"{key}_BYD_BMS1.log", f"{key}_BYD_BMS1_SEC.log"] + ([f"{key}_BYD_BMS1_HA.log"] if extra else [])
-                 + [f"{key}_BATT.log"])
+        names = [n for x in tw for n in [f"{key}_BYD_BMS{x}.log", f"{key}_BYD_BMS{x}_SEC.log"]
+                 + ([f"{key}_BYD_BMS{x}_HA.log"] if extra else [])] + [f"{key}_BATT.log"]
         e_old = ld.get(d.isoformat()) or {}
         st = _logs_have(dirp, names, e_old)
         if st == "fertig":
@@ -962,14 +1034,15 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
             notes.append("weitere Tage beim nächsten Lauf")
             break
         a, b = day_bounds(d)
-        mods, vals = logs_load(con, prefix, t, eids, a, b, live, led.get("carry"))
+        TV = [logs_load(con, prefix, x, layout[x], a, b, live, _logs_carry(led.get("carry"), x, len(tw)), multi) for x in tw]
+        vals = TV[0][1]
         for k, _ in LOGS_STATIC_SENSORS:  # ändern sich fast nie – HA hat dann nach 10 Tagen keinen Wert mehr
             last = next((v for _, v in reversed(vals.get(k) or []) if v is not None), None)
             if last is not None:
                 static[k] = last
             elif static.get(k) is not None:
                 vals[k] = [(a - 1, static[k])]
-        r = logger_day(d, mods, vals, a, b, extra=extra)
+        r = logger_towers(d, TV, a, b, extra=extra)
         dirty = True
         if redo and r["n"] < int(e_old.get("n") or 0):
             # HA hat den Tag nicht mehr ganz: Die vorhandenen Dateien sind vollständiger und bleiben
@@ -978,13 +1051,15 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
             continue
         if d < today:
             led["carry"] = {"t": b, "v": {k: vals[k][-1][1] for k in ids if vals.get(k)}}
+            if multi:
+                led["carry"].update(n=len(tw), vt={str(x): {k: v[k][-1][1] for k in IDS[x] if v.get(k)} for x, (_, v) in zip(tw[1:], TV[1:])})
         typ = str(static.get("typ") or "").upper()
         if r["n"] and (typ != "HVS" if typ else r["per"] != 32):
             warn = f"Tageslogs: im Format des BYD-Loggers bisher nur für HVS (hier {typ or str(r['per']) + ' Zellen je Modul'})"
             break
         if not r["n"]:
             if r["miss"] and r["polls"]:
-                notes.append(f"{d.isoformat()}: keine Werte von " + ", ".join(ids[k] for k in r["miss"]))
+                notes.append(f"{d.isoformat()}: keine Werte von " + ", ".join(dict.fromkeys(IDS[x][k] for x, k in r["miss"])))
             continue
         sizes = {}
         for name, text in r["files"].items():

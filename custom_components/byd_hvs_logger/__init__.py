@@ -403,9 +403,12 @@ class ArchivScheduler(_Listeners):
     @callback
     def _live(self) -> dict[str, tuple[str, float]]:
         """Zustände der Akku-Sensoren jetzt, mit „seit wann unverändert“: Startwerte für die Tageslogs, wenn die
-        Datenbank von einem lange unveränderten Sensor keinen Stand mehr hat (HA löscht nach der Aufbewahrungszeit)."""
-        ids, _tick = archiv_core.logs_entities(BYD_PREFIX, 1)
-        states = ((eid, self.hass.states.get(eid)) for eid in ids.values())
+        Datenbank von einem lange unveränderten Sensor keinen Stand mehr hat (HA löscht nach der Aufbewahrungszeit).
+        Ab 0.10.0 für alle Türme (1–3) und beide Zuordnungen (ein Turm: U, I … von der Anlage; mehrere: vom Turm) – so
+        passt es immer zu dem, was der Lauf in der Datenbank findet; Sensoren, die es nicht gibt, fehlen einfach."""
+        ids = {eid for t in range(1, archiv_core.LOGS_MAX_TOWERS + 1) for multi in (False, True)
+               for eid in archiv_core.logs_entities(BYD_PREFIX, t, multi)[0].values()}
+        states = ((eid, self.hass.states.get(eid)) for eid in sorted(ids))
         return {eid: (st.state, st.last_changed.timestamp()) for eid, st in states if st is not None}
 
     def logs_cannot(self) -> str | None:
@@ -514,8 +517,9 @@ class ArchivScheduler(_Listeners):
         typ, towers = self.hass.states.get(f"sensor.{BYD_PREFIX}_battery_type"), self.hass.states.get(f"sensor.{BYD_PREFIX}_towers")
         if typ is not None and typ.state not in ("unknown", "unavailable", "") and typ.state.upper() != "HVS":
             return f"Das Format des BYD-Loggers gibt es bisher nur für HVS (hier {typ.state})."
-        if towers is not None and towers.state.isdigit() and int(towers.state) > 1:
-            return f"Das Format des BYD-Loggers gibt es bisher nur für einen Turm (hier {towers.state})."
+        if towers is not None and towers.state.isdigit() and int(towers.state) > archiv_core.LOGS_MAX_TOWERS:
+            return (f"Das Format des BYD-Loggers hat Platz für höchstens {archiv_core.LOGS_MAX_TOWERS} Türme "
+                    f"(hier {towers.state}).")
         path, why = self._db_path()
         if why:
             return why

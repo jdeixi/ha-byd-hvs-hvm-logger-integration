@@ -44,8 +44,8 @@ CONF_ENERGY_IN = "akku_energie_laden"
 CONF_ENERGY_OUT = "akku_energie_entladen"
 
 # Tageslogs im Format des BYD-Loggers (ab 0.7.0): Ordner, in den der Nachtlauf den Vortag zusätzlich mit jeder Abfrage
-# schreibt (JJJJMMTT_BATT.log, …_BYD_BMS1.log, …_BYD_BMS1_SEC.log, …_BYD_BMS1_HA.log). Leer = aus. Nur wenn die
-# Integration das Archiv schreibt; bisher nur HVS mit einem Turm.
+# schreibt (JJJJMMTT_BATT.log, …_BYD_BMS1.log, …_BYD_BMS1_SEC.log, …_BYD_BMS1_HA.log; ab 2 Türmen je Turm …_BYD_BMS2…).
+# Leer = aus. Nur wenn die Integration das Archiv schreibt; HVS mit 1–3 Türmen (ab 0.10.0, vorher nur einer).
 CONF_LOGS_DIR = "tageslogs_ordner"
 BYD_PREFIX = "byd"  # Anfang der Entitäts-IDs von byd_hvs, wie im Archiv
 
