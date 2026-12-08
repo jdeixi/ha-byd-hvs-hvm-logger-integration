@@ -59,7 +59,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import adresse, archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health, pruefung
+from . import adresse, archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health, pruefung, recorder_lesen
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES,
                     BMS_DB_NEW, BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_RETRY_MIN, BMS_SERVICE, BMSLOG_FILE,
                     BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS, BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN,
@@ -445,8 +445,13 @@ class ArchivScheduler(_Listeners):
         self._notify()
 
     def _db_path(self) -> tuple[str | None, str | None]:
-        """Datei der HA-Datenbank (aus dem Recorder) – oder der Grund, warum es nicht geht (nur SQLite)."""
+        """Ort im Konfigurationsordner (für die Prüfung der Tageslogs) – oder der Grund, warum es nicht geht (kein Recorder).
+        Gelesen wird ab 1.0.0 nur über den Recorder von HA (_con), mit jeder Datenbank."""
         return pruefung.db_path(self.hass)
+
+    def _con(self):
+        """Lese-Verbindung für archiv_core: jede Abfrage über die Recorder-Sitzung von HA (recorder_lesen)."""
+        return recorder_lesen.fuer_recorder(self.hass, archiv_core.STOP)
 
     def cannot_run(self) -> str | None:
         """Grund, warum jetzt nicht geschrieben werden kann (für den Knopf), sonst None."""
@@ -507,7 +512,8 @@ class ArchivScheduler(_Listeners):
         logs = self.logs_dir
         extra = (logs, self._live()) if logs else ()  # ohne Tageslogs der Aufruf wie bisher
         res = await self.hass.async_add_executor_job(
-            archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP, self.energy, *extra)
+            partial(archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP, self.energy, *extra,
+                    con=self._con()))
         return res["ok"], res["result"]
 
     async def async_logs_today(self) -> tuple[bool, str]:
@@ -520,7 +526,8 @@ class ArchivScheduler(_Listeners):
             self._notify()
             try:
                 res = await self.hass.async_add_executor_job(
-                    archiv_reader.logs_today, self._db_path()[0], self.out_dir, str(self.hass.config.time_zone), self.logs_dir, self._live())
+                    partial(archiv_reader.logs_today, self._db_path()[0], self.out_dir, str(self.hass.config.time_zone), self.logs_dir,
+                            self._live(), con=self._con()))
             finally:
                 self.writing = False
             self.logs_today = f"{dt_util.now().strftime('%Y-%m-%d %H:%M')}: {res['result']}"
@@ -558,7 +565,7 @@ class ArchivScheduler(_Listeners):
         if why:
             return {"fehler": why}
         return await self.hass.async_add_executor_job(
-            archiv_reader.check, path, self.out_dir, energy, str(self.hass.config.time_zone))
+            partial(archiv_reader.check, path, self.out_dir, energy, str(self.hass.config.time_zone), con=self._con()))
 
     async def _run_script(self) -> tuple[bool, str]:
         if not self.hass.services.has_service(*ARCHIV_SERVICE):

@@ -41,8 +41,8 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
    `/config/www/byd-bmslog/ereignisse.json` → `/config/byd_hvs_logger/bmslog/ereignisse.json` – und in den Paketdateien
    die neuen Pfade eintragen (siehe Kartenpaket).
 
-Voraussetzung: Home Assistant 2024.11 oder neuer; für das Tagesarchiv die Standard-Datenbank SQLite (MariaDB/PostgreSQL
-werden nicht unterstützt). Nichts wird nach außen geschickt; die Integration spricht nur mit dem Akku (Adresse aus
+Voraussetzung: Home Assistant 2024.11 oder neuer. Das Tagesarchiv geht ab 1.0.0 mit jeder Datenbank, die Home Assistant
+selbst nutzt (SQLite, MariaDB/MySQL, PostgreSQL – bis 0.11.0 nur SQLite). Nichts wird nach außen geschickt; die Integration spricht nur mit dem Akku (Adresse aus
 den eigenen Einstellungen, Port 8080), liest die HA-Datenbank nur (Tagesarchiv) und schreibt nur in `/config/byd_hvs_logger/` bzw. in die
 BMS-Log-Datenbank und, wenn du ihn einträgst, in den Ordner für die Tageslogs.
 
@@ -62,7 +62,12 @@ BMS-Log-Datenbank und, wenn du ihn einträgst, in den Ordner für die Tageslogs.
   die Zeit aus, läuft er kurz nach dem Start. Je Lauf werden fehlende Tage der letzten 9 Tage geschrieben und Kennzahlen
   älterer Tage bis zu 25 s nachgerechnet. Die HA-Datenbank wird nur gelesen. Eine Sperrdatei im Archivordner
   (`.akku_archiv.lock`) sorgt dafür, dass Integration und Skript (ab 1.4.0) nie gleichzeitig schreiben.
-- **Fehler** (z. B. keine Modul-Sensoren von byd_hvs, Datenbank nicht SQLite) erscheinen wie bisher als Meldung
+- **Datenbank (ab 1.0.0):** Die Integration liest über den Recorder von Home Assistant – nur lesend, über dessen eigene
+  Verbindung und im Datenbank-Thread des Recorders, so wie es Home Assistant für Integrationen vorsieht. Darum geht es mit
+  SQLite, MariaDB/MySQL und PostgreSQL, ohne Passwort und ohne eigenen Treiber; die Datei der Datenbank öffnet sie nie
+  selbst. Das Ergebnis ist dasselbe wie bisher (geprüft: dieselben Dateien Byte für Byte wie das Skript, mit allen drei
+  Datenbanken). Das Skript des Paketteils liest weiter nur SQLite.
+- **Fehler** (z. B. keine Modul-Sensoren von byd_hvs, Recorder läuft nicht) erscheinen wie bisher als Meldung
   „Akku-Tagesarchiv fehlgeschlagen“ in der Seitenleiste; nach einem Fehler versucht es die Integration stündlich neu,
   bei Erfolg verschwindet die Meldung.
 - **Sensor „Tagesarchiv“:** Zustand = neuester Tag im Archiv (sollte gestern sein), gleich wer schreibt. Attribute:
@@ -90,8 +95,9 @@ HVS 12,8).
   `…_BYD_BMS2_HA.log`), aufgebaut wie bei einem Turm, Zellen und Module je Turm ab 1; `BATT.log` nennt alle. Alle
   Dateien eines Tages haben dieselben Zeitstempel (eine Zeile nur, wenn alle Türme vollständig sind). Leistung von der
   Anlage, Spannung, Strom, Temperatur und Ausgangsspannung vom Turm. Vorlage: Dateien des BYD-Loggers von einem HVS mit
-  2 Türmen; 3 Türme abgeleitet. **Noch an keiner echten Anlage mit mehreren Türmen gelaufen**; die Entitäts-IDs für
-  Turm 2/3 sind aus dem Namensmuster von byd_hvs erschlossen; ob der BYD-Logger die Dateien lädt, ist offen. Bei einem
+  2 Türmen; 3 Türme abgeleitet. **An einer echten Anlage mit 2 Türmen** (HVS, HA Container) werden die Tageslogs
+  geschrieben und der BYD-Logger lädt sie; ob die Werte zu dessen eigenen Dateien passen, ist noch offen. 3 Türme:
+  an keiner echten Anlage gelaufen, Entitäts-IDs für Turm 3 aus dem Namensmuster von byd_hvs erschlossen. Bei einem
   Turm ändert sich nichts.
 - **Einschalten:** Konfigurieren → „Tageslogs – Ordner“ → den vollständigen Pfad **eintippen** (ein Textfeld, keine
   Auswahl). Leer = aus. Gilt, wenn die Integration das Archiv schreibt. Passt etwas nicht, sagt der Dialog ab 0.11.0
@@ -142,7 +148,7 @@ HVS 12,8).
   wie der BYD-Logger sie schreibt. Schon geschriebene Tage schreibt der nächste Nachtlauf einmal neu, soweit Home
   Assistant ihren Verlauf noch ganz hat (meist 10 Tage); ältere Dateien bleiben, wie sie sind.
 - **Grenzen:** nur HVS mit 1–3 Türmen (für HVM/HVL fehlt eine Vorlage aus dem Logger; Türme mit verschieden vielen
-  Modulen gehen nicht), nur SQLite. Nötig sind diese Sensoren von byd_hvs: Leistung, Strom, Akku- und Ausgangsspannung, Temperatur min/max, vom
+  Modulen gehen nicht). Ab 1.0.0 mit jeder Datenbank von Home Assistant (vorher nur SQLite). Nötig sind diese Sensoren von byd_hvs: Leistung, Strom, Akku- und Ausgangsspannung, Temperatur min/max, vom
   Turm `soc_diagnosis`, `min_cell_voltage_mv`, `max_cell_voltage_mv`, `charge_total`, `discharge_total`. Bei 2–3 Türmen
   statt Strom, Akku- und Ausgangsspannung und Temperatur der Anlage die des Turms (`tower_<t>_battery_voltage`,
   `…_current`, `…_temperature_min_cell`, `…_temperature_max_cell`, `…_output_voltage`; ob byd_hvs sie eingeschaltet
@@ -281,7 +287,7 @@ nichts.
 - **Kein Fehlalarm:** Geprüft wird erst 2 Minuten nach dem Start von Home Assistant, und ein Befund muss eine Minute
   später noch gelten. Ist der Akku gerade nicht erreichbar, behauptet die Integration nicht, dass Sensoren fehlen.
 - **Prüfung in den Dialogen:** Beim Einrichten und unter „Konfigurieren“ steht dieselbe Liste: byd_hvs eingerichtet,
-  liefert Werte, Modul-Sensoren, Balancing-Sensor, HA-Datenbank SQLite. ✓ gefunden, ✗ fehlt, – noch nicht prüfbar.
+  liefert Werte, Modul-Sensoren, Balancing-Sensor, Recorder von HA läuft (bis 0.11.0: HA-Datenbank SQLite). ✓ gefunden, ✗ fehlt, – noch nicht prüfbar.
   Einrichten geht auch mit ✗.
 - **Diagnose zum Herunterladen:** Einstellungen → Geräte & Dienste → BYD HVS/HVM Logger → ⋮ →
   **Diagnosedaten herunterladen**. Drin stehen: Versionen (diese Integration, byd_hvs, Home Assistant), das Ergebnis der Prüfung, die
@@ -354,8 +360,10 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   and **"SOC jump at empty"** (percentage points the BMS was off when the battery became empty) from the BMS log. The
   blueprint `byd_akku_fruehwarnung.yaml` of the card package uses them.
 - **Daily archive** (from 0.4.0) – the integration **writes the archive itself**: every night from 00:20 the previous
-  day from the HA database (read only, SQLite only), after a restart missing days of the last 9 days – no script, YAML
-  or restart needed. Same logic as the package script `archiv/akku_archiv.py` (`archiv_core.py` is generated from it,
+  day from the HA database (read only), after a restart missing days of the last 9 days – no script, YAML
+  or restart needed. From 1.0.0 it reads through Home Assistant's recorder (its own connection, in the recorder's
+  database thread), so it works with SQLite, MariaDB/MySQL and PostgreSQL – no password, no extra driver; up to 0.11.0
+  SQLite only. The package script still reads SQLite only. Same logic as the package script `archiv/akku_archiv.py` (`archiv_core.py` is generated from it,
   identical files byte for byte); a lock file in the archive folder keeps the integration and the script (1.4.0 or
   later) from writing at the same time. Button "Write daily archive now", sensor **"Daily archive"** (newest day;
   attributes `tage`, `geaendert`, `archiv_quelle`, `letzter_lauf`, `letzter_lauf_ok`, `ergebnis`, `schreibt_gerade`).
@@ -399,8 +407,9 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   all with the same time stamps (a row only when all towers are complete); power is the system's, voltage, current,
   temperature and output voltage the tower's (`tower_<t>_battery_voltage`, `…_current`, `…_temperature_min_cell`,
   `…_temperature_max_cell`, `…_output_voltage` – whether byd_hvs creates them enabled is not checked). Modelled on BYD-Logger files of an HVS with 2 towers, 3 towers derived;
-  **not yet run on a real system with several towers**, tower 2/3 entity IDs inferred, loading in the BYD-Logger
-  untested. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
+  **on a real system with 2 towers** (HVS, HA Container) the daily logs are written and the BYD-Logger loads them;
+  whether the values match its own files is still open. 3 towers: not run on a real system, tower 3 entity IDs
+  inferred. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
 - **Key-figure sensors** (from 0.9.0): four sensors across all cells – cell spread (`sensor.akku_zellen_spreizung`, mV),
   weakest cell deviation (`sensor.akku_schwachste_zelle_abweichung`, lowest cell minus the median of all cells, mV),
   lowest and highest cell voltage (`sensor.akku_tiefste_zellspannung`, `sensor.akku_hochste_zellspannung`, V). They
@@ -439,5 +448,5 @@ Install: Settings → Marketplace → **Add from link** → this URL → **Add**
 connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger" (if it is not offered
 there, restart Home Assistant once; one click:
 [↗ start setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)). Before Home
-Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. Requires Home Assistant 2024.11 or newer; the daily archive needs the default
-SQLite database (MariaDB/PostgreSQL are not supported). License: MIT.
+Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. Requires Home Assistant 2024.11 or newer; from 1.0.0 the daily archive works
+with any database Home Assistant uses (SQLite, MariaDB/MySQL, PostgreSQL; up to 0.11.0 SQLite only). License: MIT.

@@ -17,7 +17,6 @@ Und: Gehört eine der vier festen IDs der Kennzahl-Sensoren einem Sensor, den es
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-import os
 import re
 
 from homeassistant.config_entries import ConfigEntryState
@@ -25,6 +24,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
 from . import adresse as akku_adresse
+from .recorder_lesen import dialekt
 from .const import (BMS_DEFAULT, BMS_SERVICE, BYD_DOMAIN, CONF_BMS, CONF_BMS_SOURCE, DOMAIN, KENNZAHL_IDS, LINK_BYD,
                     LINK_EIGEN, LINKS)
 
@@ -53,36 +53,29 @@ class Befund:
     module: int | None  # lebende Modul-Sensoren; None = noch nicht prüfbar
     balancing: int | None  # aktivierte Balancing-Sensoren; None = byd_hvs fehlt
     balancing_aus: tuple[str, ...]  # deaktivierte Balancing-Sensoren (Entitäts-IDs)
-    sqlite: bool  # Tagesarchiv möglich: der Recorder schreibt in eine SQLite-Datei
-    sqlite_grund: str | None
+    recorder: bool  # Tagesarchiv möglich: der Recorder von HA läuft (ab 1.0.0 mit jeder Datenbank, vorher nur SQLite)
+    recorder_grund: str | None
     # Adresse des Akkus in den eigenen Einstellungen: True/False nur, wenn sie gebraucht wird (die Integration liest
     # das BMS-Log selbst und das Lesen ist an); sonst None. Auch None, solange die Integration nicht eingerichtet ist.
     adresse: bool | None = None
     # Kennzahl-Sensoren (ab 0.9.0), deren feste ID einem fremden Sensor gehört, den es nur noch im Register gibt
     kennzahlen_verwaist: tuple[str, ...] = ()
+    # Art der Recorder-Datenbank (ab 1.0.0): sqlite, mysql, postgresql – nur die Art, nie die Adresse
+    datenbank: str | None = None
 
     def as_dict(self) -> dict:
         return {**asdict(self), "balancing_aus": list(self.balancing_aus), "kennzahlen_verwaist": list(self.kennzahlen_verwaist)}
 
 
 def db_path(hass: HomeAssistant) -> tuple[str | None, str | None]:
-    """Datei der HA-Datenbank (aus dem Recorder) – oder der Grund, warum es nicht geht (nur SQLite)."""
-    url = None
-    if "recorder" in hass.config.components:
-        try:
-            from homeassistant.components.recorder import get_instance  # noqa: PLC0415 – nur wenn der Recorder läuft
+    """Ort für das Tagesarchiv – oder der Grund, warum es nicht geht.
 
-            url = getattr(get_instance(hass), "db_url", None)
-        except Exception:  # noqa: BLE001 – dann die Standard-Datei
-            url = None
-    if not url:
-        return hass.config.path("home-assistant_v2.db"), None
-    if url.startswith("sqlite:///"):
-        path = url[len("sqlite:///"):].split("?", 1)[0]
-        if path and path != ":memory:":
-            return (path if os.path.isabs(path) else hass.config.path(path)), None
-    # nur das Schema nennen – die Adresse kann Zugangsdaten enthalten
-    return None, f"nur mit der Standard-Datenbank SQLite möglich (der Recorder nutzt {url.split(':', 1)[0]})"
+    Ab 1.0.0 liest die Integration nur über den Recorder von HA (recorder_lesen), mit SQLite, MariaDB/MySQL oder
+    PostgreSQL. Der Pfad ist nur noch ein Ort im Konfigurationsordner (archiv_core prüft daran, dass Tageslogs nicht
+    unter /config/www landen); geöffnet wird er nie. Grund nur, wenn der Recorder nicht läuft."""
+    if "recorder" not in hass.config.components:
+        return None, "Der Recorder von Home Assistant läuft nicht – ohne ihn gibt es keine Daten für das Tagesarchiv."
+    return hass.config.path("home-assistant_v2.db"), None
 
 
 @callback
@@ -132,7 +125,7 @@ def pruefen(hass: HomeAssistant) -> Befund:
     adr = adresse_da(hass)
     verwaist = kennzahlen_verwaist(hass)
     if not eintraege:
-        return Befund(False, False, 0, 0, None, None, (), grund is None, grund, adr, verwaist)
+        return Befund(False, False, 0, 0, None, None, (), grund is None, grund, adr, verwaist, dialekt(hass))
     sensoren = lebend = module = balancing = 0
     aus: list[str] = []
     for e in er.async_get(hass).entities.values():
@@ -154,7 +147,7 @@ def pruefen(hass: HomeAssistant) -> Befund:
         if _MODUL.search(uid):
             module += 1
     return Befund(True, any(e.state is ConfigEntryState.LOADED for e in eintraege), sensoren, lebend,
-                  module if lebend else None, balancing, tuple(sorted(aus)), grund is None, grund, adr, verwaist)
+                  module if lebend else None, balancing, tuple(sorted(aus)), grund is None, grund, adr, verwaist, dialekt(hass))
 
 
 def hinweise(b: Befund) -> set[str]:
@@ -180,7 +173,7 @@ def zeichen(b: Befund) -> dict[str, str]:
         "p_werte": OFFEN if not b.lebend else JA,
         "p_module": OFFEN if b.module is None else (JA if b.module else NEIN),
         "p_balancing": NEIN if b.balancing_aus else (JA if b.balancing else OFFEN),
-        "p_sqlite": JA if b.sqlite else NEIN,
+        "p_db": JA if b.recorder else NEIN,
     }
 
 
