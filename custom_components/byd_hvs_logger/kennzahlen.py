@@ -20,7 +20,15 @@ schon einmal angelegt (eigener Eintrag im Register), legt sie ihn sofort wieder 
 
 **Die Rechnung** ist wörtlich die der Vorlagen des Pakets (``rechnen`` unten, ohne Home Assistant prüfbar): dieselben
 Einheiten, dieselbe Verfügbarkeit (mindestens 90 % der erwarteten Zellen), dasselbe Runden. Die Werte steuern
-Entlade-Bremse, Lade-Bremse und Wächter des Pakets – hier wird nichts „verbessert“.
+Entlade-Bremse, Lade-Bremse und Wächter des Pakets – hier wird nichts „verbessert“, solange die Kopf-Sensoren von
+byd_hvs (Towers, Modules, Module Cell Count) aktiv sind.
+
+**Ohne Kopf-Sensoren (ab 1.0.1, B-055):** Lebt „Towers“ oder „Modules“ nicht (deaktiviert, fehlt), zählt die
+Integration Türme und Module je Turm an den Modul-Sensoren ab: die höchste Nummer im Register, auch deaktivierte –
+ein deaktiviertes letztes Modul fehlt dann bei den Zellen, und die 90-%-Prüfung schlägt an wie bei der Vorlage. Fehlt
+dabei auch „Module Cell Count“, gilt das größte Modul als Maß (sonst wäre die 90-%-Prüfung aus). Die Vorlagen kämen
+hier auf 0 Module und wären nicht verfügbar. Ein lebender Kopf-Sensor ohne Zahl (``unavailable``) bleibt wie in der
+Vorlage: nicht verfügbar.
 
 Die Quellen (Türme, Module je Turm, Zellen je Modul, Modul-Sensoren mit ``cell_voltages``) werden wie in pruefung.py
 über Plattform und ``unique_id`` von byd_hvs gefunden, nicht über den Namen der Entität. Gerechnet wird einmal je
@@ -82,6 +90,8 @@ _IDS = frozenset(KENNZAHL_IDS.values())
 
 # Kennungen von byd_hvs: byd_<Seriennummer>_tower1_module1, …_towers, …_modules, …_module_cell_count
 _MODUL = re.compile(r"_tower(\d+)_module(\d+)$")
+# abgeleitete Zahlen (Diagnose ``quelle.abgeleitet``)
+TUERME, MODULE_JE_TURM, ZELLEN_JE_MODUL = "tuerme", "module_je_turm", "zellen_je_modul"
 _KOPF = re.compile(r"_(towers|modules|module_cell_count)$")
 
 # Stand je Sensor (für die Diagnose)
@@ -156,6 +166,7 @@ class Kennzahlen:
         # je Kennung alle passenden Entitäten: byd_hvs kann neben byd_<Seriennummer>_… verwaiste byd__… im Register haben
         self._kopf: dict[str, list[str]] = {}
         self._module: dict[tuple[int, int], list[str]] = {}
+        self._hoechste: tuple[int, int] = (0, 0)  # höchste Turm- und Modulnummer im Register, auch deaktivierte (ab 1.0.1)
         self._verfolgt: frozenset[str] = frozenset()
         self._add: AddEntitiesCallback | None = None
         self._angelegt: set[str] = set()
@@ -243,7 +254,7 @@ class Kennzahlen:
     def akku_geraet(self):
         """Das Gerät des Akkus aus byd_hvs (Eintrag im Geräte-Register): das Gerät eines seiner Sensoren, erst
         Türme/Module/Zellen je Modul, dann die Modul-Sensoren. Ohne Gerät von byd_hvs: None."""
-        kopf, module = self._quellen()
+        kopf, module, _hoechste = self._quellen()
         register, geraete = er.async_get(self.hass), dr.async_get(self.hass)
         for eid in (eid for gruppe in (*kopf.values(), *module.values()) for eid in gruppe):
             e = register.async_get(eid)
@@ -255,22 +266,29 @@ class Kennzahlen:
     # --- Quellen finden und verfolgen ---
 
     @callback
-    def _quellen(self) -> tuple[dict[str, list[str]], dict[tuple[int, int], list[str]]]:
-        """Sensoren von byd_hvs nach Kennung: Türme, Module je Turm, Zellen je Modul und die Modul-Sensoren."""
+    def _quellen(self) -> tuple[dict[str, list[str]], dict[tuple[int, int], list[str]], tuple[int, int]]:
+        """Sensoren von byd_hvs nach Kennung: Türme, Module je Turm, Zellen je Modul und die Modul-Sensoren – dazu die
+        höchste Turm- und Modulnummer der Modul-Sensoren im Register, auch der deaktivierten (ab 1.0.1)."""
         eintrag = next((e.entry_id for e in self.hass.config_entries.async_entries(BYD_DOMAIN) if not e.disabled_by), None)
         kopf: dict[str, list[str]] = {}
         module: dict[tuple[int, int], list[str]] = {}
+        tmax = mmax = 0
         if eintrag is None:
-            return kopf, module
+            return kopf, module, (0, 0)
         for e in er.async_get(self.hass).entities.values():
-            if e.platform != BYD_DOMAIN or e.domain != "sensor" or e.disabled_by or e.config_entry_id != eintrag:
+            if e.platform != BYD_DOMAIN or e.domain != "sensor" or e.config_entry_id != eintrag:
                 continue
             uid = str(e.unique_id or "")
-            if m := _MODUL.search(uid):
+            m = _MODUL.search(uid)
+            if m:
+                tmax, mmax = max(tmax, int(m.group(1))), max(mmax, int(m.group(2)))
+            if e.disabled_by:
+                continue
+            if m:
                 module.setdefault((int(m.group(1)), int(m.group(2))), []).append(e.entity_id)
             elif m := _KOPF.search(uid):
                 kopf.setdefault(m.group(1), []).append(e.entity_id)
-        return kopf, module
+        return kopf, module, (tmax, mmax)
 
     def _zustand(self, ids: list[str] | None):
         """Der Zustand der Entität, die byd_hvs in diesem Lauf wirklich angelegt hat (nicht nur ein Eintrag im Register)."""
@@ -282,7 +300,7 @@ class Kennzahlen:
 
     @callback
     def _verfolgen(self) -> None:
-        self._kopf, self._module = self._quellen()
+        self._kopf, self._module, self._hoechste = self._quellen()
         ids = frozenset(eid for gruppe in (*self._kopf.values(), *self._module.values()) for eid in gruppe)
         if ids != self._verfolgt or (ids and self._unsub_zustand is None):
             if self._unsub_zustand:
@@ -327,11 +345,26 @@ class Kennzahlen:
         wert = ganzzahl(st.state if st else None, sonst)
         return sonst if wert is None else wert
 
+    def _lebt(self, key: str) -> bool:
+        """Hat byd_hvs diesen Kopf-Sensor in diesem Lauf angelegt (aktiv, nicht nur ein Eintrag im Register)?"""
+        return self._zustand(self._kopf.get(key)) is not None
+
     @callback
     def _rechnen(self) -> None:
         self._gleich = None
-        tuerme = max(self._zahl("towers", 1), 1)
-        je_turm = self._zahl("modules", 0)
+        abgeleitet: list[str] = []
+        t_max, m_max = self._hoechste
+        # ab 1.0.1: ohne lebenden Kopf-Sensor an den Modul-Sensoren abzählen (B-055: „Modules“ deaktiviert → sonst 0)
+        if not self._lebt("towers") and t_max:
+            tuerme = t_max
+            abgeleitet.append(TUERME)
+        else:
+            tuerme = max(self._zahl("towers", 1), 1)
+        if not self._lebt("modules") and m_max:
+            je_turm = m_max
+            abgeleitet.append(MODULE_JE_TURM)
+        else:
+            je_turm = self._zahl("modules", 0)
         je_modul = self._zahl("module_cell_count", 0)
         module: list[list] = []
         for t in range(1, tuerme + 1):
@@ -339,9 +372,14 @@ class Kennzahlen:
                 st = self._zustand(self._module.get((t, m)))
                 zellen = st.attributes.get("cell_voltages") if st else None
                 module.append(list(zellen) if isinstance(zellen, (list, tuple)) else [])
+        if abgeleitet and not self._lebt("module_cell_count"):
+            # sonst wäre die 90-%-Prüfung aus (0 Zellen je Modul): das größte Modul ist das Maß
+            je_modul = max((len(m) for m in module), default=0)
+            abgeleitet.append(ZELLEN_JE_MODUL)
         neu = rechnen(module, tuerme, je_turm, je_modul)
         self.quelle = {"tuerme": tuerme, "module_je_turm": je_turm, "zellen_je_modul": je_modul,
-                       "modul_sensoren": len(self._module), "zellen": sum(len(m) for m in module), "werte": neu is not None}
+                       "modul_sensoren": len(self._module), "zellen": sum(len(m) for m in module), "werte": neu is not None,
+                       "abgeleitet": abgeleitet}
         if neu != self.werte:
             self.werte = neu
             for cb in list(self._listeners):

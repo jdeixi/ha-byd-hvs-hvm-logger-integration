@@ -87,6 +87,10 @@
     "kennzahl_verwaist": {
       "title": "Kennzahl-Sensoren liefern nichts mehr",
       "description": "Diese Sensoren stehen nur noch im Register und liefern keine Werte: {kennzahlen_links}. Sie stammen aus einem YAML-Paket oder einem Template-Helfer, den es nicht mehr gibt. Solange die Einträge stehen, legt die Integration ihre eigenen Sensoren unter diesen Entitäts-IDs nicht an – Karten und Automationen des Pakets bekommen dann keine Werte.\n\n**So geht es, für jeden genannten Sensor:**\n1. Auf den Sensor oben tippen. Die Liste der Entitäten öffnet sich mit ihm (bei älteren Home-Assistant-Versionen die Entitäts-ID ins Suchfeld eingeben).\n2. Den Eintrag öffnen → Zahnrad → **Löschen**.\n\nDie Integration legt den Sensor danach von selbst unter derselben Entitäts-ID an, ohne Neustart. Verlauf und Langzeitstatistik laufen weiter.\n\n**Warum kein Knopf zum Löschen?** Die Einträge gehören nicht zu dieser Integration, und eine Integration darf nur löschen, was sie selbst angelegt hat. [Mehr dazu in der Anleitung]({l_hilfe})\n\nDieser Hinweis verschwindet von selbst, sobald die Einträge gelöscht sind oder die Sensoren wieder Werte liefern."
+    },
+    "kopf_aus": {
+      "title": "byd_hvs: Sensoren für Türme oder Module sind deaktiviert",
+      "description": "Deaktiviert: {kopf_links}. Daraus lesen Teile des Pakets, wie viele Türme, Module und Zellen der Akku hat: die Zell-Warnung (Name der schwächsten Zelle), die Akku-Steuerung (Nennkapazität, wenn `capacity_kwh` nicht eingetragen ist) und die Kennzahl-Vorlagen aus `byd_akku_zellen.yaml` oder den Template-Helfern. Die Kennzahl-Sensoren dieser Integration rechnen ab 1.0.1 auch ohne diese Sensoren (sie zählen die Modul-Sensoren ab).\n\n**So geht es:** [byd_hvs öffnen]({l_byd}) → Entitäten → die genannten Sensoren aktivieren. [Mehr dazu in der Anleitung]({l_hilfe})\n\nNicht gewünscht? Dann diesen Hinweis ignorieren. Sonst verschwindet er von selbst, sobald die Sensoren aktiv sind."
     }
   },
   "entity": {

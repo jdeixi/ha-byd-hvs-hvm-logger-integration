@@ -12,6 +12,11 @@ leben. Erkannt wird über Plattform und ``unique_id`` (``byd_<Seriennummer>_towe
 Ab 0.9.0 dazu aus den **eigenen** Einstellungen: Fehlt die Adresse des Akkus, obwohl die Integration das BMS-Log selbst
 lesen soll? (Liest das Skript des Pakets oder ist das Lesen aus, wird die Adresse nicht gebraucht und nicht beurteilt.)
 Und: Gehört eine der vier festen IDs der Kennzahl-Sensoren einem Sensor, den es nur noch im Register gibt (verwaist)?
+
+Ab 1.0.1 (B-055): Sind Kopf-Sensoren von byd_hvs deaktiviert („Modules“, „Module Cell Count“, bei mehreren Türmen auch
+„Towers“) und lebt keiner mit derselben Kennung? Die Kennzahl-Sensoren der Integration rechnen dann trotzdem
+(kennzahlen.py zählt an den Modul-Sensoren ab), aber Zell-Warnung, Akku-Steuerung (Nennkapazität) und die Vorlagen des
+Pakets lesen diese Sensoren.
 """
 
 from __future__ import annotations
@@ -28,7 +33,8 @@ from .recorder_lesen import dialekt
 from .const import (BMS_DEFAULT, BMS_SERVICE, BYD_DOMAIN, CONF_BMS, CONF_BMS_SOURCE, DOMAIN, KENNZAHL_IDS, LINK_BYD,
                     LINK_EIGEN, LINKS)
 
-_MODUL = re.compile(r"_tower\d+_module\d+$")
+_MODUL = re.compile(r"_tower(\d+)_module\d+$")
+_KOPF = re.compile(r"_(towers|modules|module_cell_count)$")
 _BALANCING = re.compile(r"_balancing_status_\d+$")
 
 # Kennungen der Hinweise unter „Reparaturen“ (Texte: strings.json → issues)
@@ -37,7 +43,8 @@ MODULE_FEHLEN = "module_fehlen"
 BALANCING_AUS = "balancing_aus"
 ADRESSE_FEHLT = "adresse_fehlt"  # ab 0.9.0
 KENNZAHL_VERWAIST = "kennzahl_verwaist"  # ab 0.9.0
-HINWEISE = (BYD_FEHLT, MODULE_FEHLEN, BALANCING_AUS, ADRESSE_FEHLT, KENNZAHL_VERWAIST)
+KOPF_AUS = "kopf_aus"  # ab 1.0.1
+HINWEISE = (BYD_FEHLT, MODULE_FEHLEN, BALANCING_AUS, ADRESSE_FEHLT, KENNZAHL_VERWAIST, KOPF_AUS)
 
 JA, NEIN, OFFEN = "✓", "✗", "–"
 
@@ -62,9 +69,12 @@ class Befund:
     kennzahlen_verwaist: tuple[str, ...] = ()
     # Art der Recorder-Datenbank (ab 1.0.0): sqlite, mysql, postgresql – nur die Art, nie die Adresse
     datenbank: str | None = None
+    # deaktivierte Kopf-Sensoren von byd_hvs (ab 1.0.1): Entitäts-IDs; „Towers“ nur bei mehreren Türmen
+    kopf_aus: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
-        return {**asdict(self), "balancing_aus": list(self.balancing_aus), "kennzahlen_verwaist": list(self.kennzahlen_verwaist)}
+        return {**asdict(self), "balancing_aus": list(self.balancing_aus), "kennzahlen_verwaist": list(self.kennzahlen_verwaist),
+                "kopf_aus": list(self.kopf_aus)}
 
 
 def db_path(hass: HomeAssistant) -> tuple[str | None, str | None]:
@@ -126,28 +136,43 @@ def pruefen(hass: HomeAssistant) -> Befund:
     verwaist = kennzahlen_verwaist(hass)
     if not eintraege:
         return Befund(False, False, 0, 0, None, None, (), grund is None, grund, adr, verwaist, dialekt(hass))
-    sensoren = lebend = module = balancing = 0
+    sensoren = lebend = module = balancing = tuerme = 0
     aus: list[str] = []
+    kopf_aus: dict[str, list[str]] = {}  # Kennung → deaktivierte Entitäten
+    kopf_lebt: set[str] = set()
     for e in er.async_get(hass).entities.values():
         if e.platform != BYD_DOMAIN or e.domain != "sensor":
             continue
         uid = str(e.unique_id or "")
+        m = _MODUL.search(uid)
+        if m:  # Türme zählen auch an deaktivierten Modul-Sensoren
+            tuerme = max(tuerme, int(m.group(1)))
+        kopf = _KOPF.search(uid)
         if _BALANCING.search(uid):
             if e.disabled_by:
                 aus.append(e.entity_id)
             else:
                 balancing += 1
         if e.disabled_by:
+            if kopf:
+                kopf_aus.setdefault(kopf.group(1), []).append(e.entity_id)
             continue
         sensoren += 1
         st = hass.states.get(e.entity_id)
         if st is None or st.attributes.get("restored"):
             continue
         lebend += 1
-        if _MODUL.search(uid):
+        if m:
             module += 1
+        if kopf:
+            kopf_lebt.add(kopf.group(1))
+    # nur beurteilen, wenn byd_hvs lebt; eine Kennung, die noch lebt (z. B. zweiter Eintrag), zählt nicht als aus;
+    # „Towers“ fehlt bei einem Turm nicht (Vorgabe 1 überall)
+    kopf_ids = tuple(sorted(eid for k, ids in kopf_aus.items() if k not in kopf_lebt and (k != "towers" or tuerme > 1)
+                        for eid in ids)) if lebend else ()
     return Befund(True, any(e.state is ConfigEntryState.LOADED for e in eintraege), sensoren, lebend,
-                  module if lebend else None, balancing, tuple(sorted(aus)), grund is None, grund, adr, verwaist, dialekt(hass))
+                  module if lebend else None, balancing, tuple(sorted(aus)), grund is None, grund, adr, verwaist, dialekt(hass),
+                  kopf_ids)
 
 
 def hinweise(b: Befund) -> set[str]:
@@ -163,6 +188,8 @@ def hinweise(b: Befund) -> set[str]:
         out.add(ADRESSE_FEHLT)
     if b.kennzahlen_verwaist:
         out.add(KENNZAHL_VERWAIST)
+    if b.kopf_aus and b.module != 0:  # fehlen die Modul-Sensoren ganz, zählt erst „Modul-Sensoren fehlen“
+        out.add(KOPF_AUS)
     return out
 
 

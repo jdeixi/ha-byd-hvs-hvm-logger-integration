@@ -87,6 +87,10 @@
     "kennzahl_verwaist": {
       "title": "Key-figure sensors no longer deliver values",
       "description": "These sensors exist only in the registry and deliver no values: {kennzahlen_links}. They come from a YAML package or a template helper that is gone. As long as the entries are there, the integration does not create its own sensors under these entity IDs – the cards and automations of the package then get no values.\n\n**How to fix it, for each sensor listed:**\n1. Tap the sensor above. The entity list opens with it (on older Home Assistant versions, type the entity ID into the search field).\n2. Open the entry → cog wheel → **Delete**.\n\nThe integration then creates the sensor by itself under the same entity ID, without a restart. History and long-term statistics continue.\n\n**Why is there no delete button?** The entries do not belong to this integration, and an integration may only delete what it created itself. [More in the guide]({l_hilfe})\n\nThis notice disappears by itself as soon as the entries are deleted or the sensors deliver values again."
+    },
+    "kopf_aus": {
+      "title": "byd_hvs: sensors for towers or modules are disabled",
+      "description": "Disabled: {kopf_links}. Parts of the package read from them how many towers, modules and cells the battery has: the cell warning (name of the weakest cell), the battery control (nominal capacity when `capacity_kwh` is not set) and the key-figure templates from `byd_akku_zellen.yaml` or the template helpers. The key-figure sensors of this integration work without these sensors from 1.0.1 (they count the module sensors).\n\n**How to fix it:** [open byd_hvs]({l_byd}) → Entities → enable the sensors listed. [More in the guide]({l_hilfe})\n\nNot needed? Then ignore this notice. Otherwise it disappears by itself as soon as the sensors are enabled."
     }
   },
   "entity": {

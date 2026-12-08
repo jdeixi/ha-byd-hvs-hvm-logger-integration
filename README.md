@@ -18,7 +18,7 @@ Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https:
 | **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; die Adresse des Akkus steht ab 0.9.0 in den eigenen Einstellungen, byd_hvs liefert den Vorschlag) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Ab 0.10.2: Schlägt ein Lesen fehl (Akku nicht erreichbar), versucht sie es **einmal nach 30 min** wieder, danach gilt der gewählte Abstand. Während des Lesens zeigt die Karte (ab Akku-Zellen 0.29.2) „Lesevorgang läuft seit …“ (Attribut `liest_gerade` des Sensors). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
 | **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. |
 | **Kennzahl-Sensoren** (ab 0.9.0) | vier Sensoren über alle Zellen: **Zellen-Spreizung**, **Abweichung der schwächsten Zelle**, **tiefste** und **höchste Zellspannung** – unter den festen Entitäts-IDs, die Karten und Blueprints des Pakets erwarten (`sensor.akku_zellen_spreizung` …). Das YAML-Paket `byd_akku_zellen.yaml` und die vier Template-Helfer braucht es damit nicht mehr. Wer sie schon hat, behält sie: Die Integration legt nichts doppelt an. |
-| **Sagt, was fehlt** (ab 0.8.0) | Hinweise unter **Einstellungen → Reparaturen**, wenn byd_hvs nicht eingerichtet ist, die Modul-Sensoren fehlen, der Balancing-Sensor deaktiviert ist oder (ab 0.9.0) die Adresse des Akkus fehlt bzw. Kennzahl-Sensoren verwaist sind – jeweils mit dem Weg zur Lösung. Dieselbe Prüfung steht im Einrichtungsdialog und unter „Konfigurieren“. Dazu eine **Diagnose zum Herunterladen** für Forum oder GitHub, ohne persönliche Daten. Die Integration ändert dabei nichts. |
+| **Sagt, was fehlt** (ab 0.8.0) | Hinweise unter **Einstellungen → Reparaturen**, wenn byd_hvs nicht eingerichtet ist, die Modul-Sensoren fehlen, der Balancing-Sensor deaktiviert ist oder (ab 0.9.0) die Adresse des Akkus fehlt bzw. Kennzahl-Sensoren verwaist sind oder (ab 1.0.1) die byd_hvs-Sensoren für Türme oder Module deaktiviert sind – jeweils mit dem Weg zur Lösung. Dieselbe Prüfung steht im Einrichtungsdialog und unter „Konfigurieren“. Dazu eine **Diagnose zum Herunterladen** für Forum oder GitHub, ohne persönliche Daten. Die Integration ändert dabei nichts. |
 
 Früher lagen Archiv und BMS-Ereignisliste unter `/config/www` – dort ist alles **ohne Anmeldung** abrufbar. Diese
 Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch keine Skripte des Kartenpakets mehr.
@@ -96,7 +96,8 @@ HVS 12,8).
   Dateien eines Tages haben dieselben Zeitstempel (eine Zeile nur, wenn alle Türme vollständig sind). Leistung von der
   Anlage, Spannung, Strom, Temperatur und Ausgangsspannung vom Turm. Vorlage: Dateien des BYD-Loggers von einem HVS mit
   2 Türmen; 3 Türme abgeleitet. **An einer echten Anlage mit 2 Türmen** (HVS, HA Container) werden die Tageslogs
-  geschrieben und der BYD-Logger lädt sie; ob die Werte zu dessen eigenen Dateien passen, ist noch offen. 3 Türme:
+  geschrieben und der BYD-Logger lädt sie; laut Rückmeldung passten die Werte eines Tages zu dessen eigenen Dateien (die Messungen
+  liegen nur weiter auseinander). 3 Türme:
   an keiner echten Anlage gelaufen, Entitäts-IDs für Turm 3 aus dem Namensmuster von byd_hvs erschlossen. Bei einem
   Turm ändert sich nichts.
 - **Einschalten:** Konfigurieren → „Tageslogs – Ordner“ → den vollständigen Pfad **eintippen** (ein Textfeld, keine
@@ -256,6 +257,10 @@ ohne Neustart.
 - **Voraussetzung:** byd_hvs mit „Module zusammenfassen“. Gerechnet wird wie in den Vorlagen des Pakets: dieselben
   Einheiten, dasselbe Runden, „nicht verfügbar“, sobald weniger als 90 % der Zellen da sind. Neu ist nur: ein Wert je
   Abfrage von byd_hvs statt einer je Modul.
+- **Ohne die Sensoren „Modules“ / „Towers“ (ab 1.0.1):** Sind sie in byd_hvs deaktiviert, zählt die Integration Türme
+  und Module an den Modul-Sensoren ab (auch deaktivierte Module zählen mit, die 90-%-Prüfung bleibt). Fehlt dazu
+  „Module Cell Count“, ist das größte Modul das Maß. Bis 1.0.0 waren die vier Sensoren dann „nicht verfügbar“. Andere
+  Teile des Pakets brauchen die Sensoren weiter; ein Hinweis unter „Reparaturen“ nennt sie.
 - **Du hast die Sensoren schon** (YAML-Paket oder Template-Helfer)? Dann ändert sich nichts. Ist eine der vier IDs
   belegt, legt die Integration diesen Sensor nicht an und fasst deinen nicht an. Es entsteht kein `…_2`.
 - **Umsteigen** ist freiwillig: das YAML-Paket bzw. die Template-Helfer entfernen. Beim YAML-Paket danach Home
@@ -272,7 +277,7 @@ ohne Neustart.
 Die Integration prüft, ob alles da ist, was Karten, Tagesarchiv und BMS-Log brauchen. Sie liest dafür nur und ändert
 nichts.
 
-- **Hinweise unter Einstellungen → Reparaturen.** Fünf Fälle, die sie sicher erkennt:
+- **Hinweise unter Einstellungen → Reparaturen.** Sechs Fälle, die sie sicher erkennt:
 
   | Hinweis | Folge | Lösung |
   |---|---|---|
@@ -281,6 +286,7 @@ nichts.
   | **Balancing-Sensor ist deaktiviert** (bei byd_hvs ab Werk so) | Karten und Archiv zeigen nicht, welche Zellen ausgeglichen werden | in byd_hvs den Sensor „Balancing Status“ aktivieren, je Turm einer – oder den Hinweis ignorieren |
   | **Adresse des Akkus fehlt** (ab 0.9.0; nur wenn die Integration das BMS-Log selbst lesen soll) | das BMS-Log wird nicht gelesen | unter „Konfigurieren“ die Adresse eintragen (byd_hvs liefert den Vorschlag) – oder „BMS-Log lesen alle (h)“ auf 0 stellen |
   | **Kennzahl-Sensoren liefern nichts mehr** (ab 0.9.0; ein Sensor aus dem entfernten YAML-Paket steht nur noch im Register) | Karten und Automationen des Pakets bekommen keine Werte | die genannten Sensoren unter Entitäten löschen (ab 0.11.0 führt je ein Link im Hinweis hin) – die Integration legt sie dann selbst an |
+  | **Sensoren für Türme oder Module sind deaktiviert** (ab 1.0.1; „Modules“, „Module Cell Count“, bei mehreren Türmen „Towers“) | die Zell-Warnung nennt die schwächste Zelle nicht, die Akku-Steuerung kennt die Nennkapazität nicht (ohne `capacity_kwh`), die Vorlagen aus `byd_akku_zellen.yaml` sind nicht verfügbar; die Kennzahl-Sensoren der Integration rechnen trotzdem | in byd_hvs die genannten Sensoren aktivieren (je einer mit Link im Hinweis) – oder den Hinweis ignorieren |
 
   Jeder Hinweis nennt den Weg und verschwindet **von selbst**, sobald die Ursache weg ist – ohne Neustart.
   Wer einen Hinweis nicht braucht, klickt darin auf **Ignorieren**; das bleibt so, auch nach einem Neustart.
@@ -408,7 +414,7 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   temperature and output voltage the tower's (`tower_<t>_battery_voltage`, `…_current`, `…_temperature_min_cell`,
   `…_temperature_max_cell`, `…_output_voltage` – whether byd_hvs creates them enabled is not checked). Modelled on BYD-Logger files of an HVS with 2 towers, 3 towers derived;
   **on a real system with 2 towers** (HVS, HA Container) the daily logs are written and the BYD-Logger loads them;
-  whether the values match its own files is still open. 3 towers: not run on a real system, tower 3 entity IDs
+  according to a user's report the values of one day matched its own files (the readings are just further apart). 3 towers: not run on a real system, tower 3 entity IDs
   inferred. Sensor attributes `tageslogs_ordner`, `tageslogs_heute`.
 - **Key-figure sensors** (from 0.9.0): four sensors across all cells – cell spread (`sensor.akku_zellen_spreizung`, mV),
   weakest cell deviation (`sensor.akku_schwachste_zelle_abweichung`, lowest cell minus the median of all cells, mV),
@@ -420,7 +426,10 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   integration's own device. When byd_hvs is disabled, the four are disabled with its device. When it is enabled again,
   they are back after about 30 s without a restart. After updating from 0.10.0 they move to the battery device at the
   next start; entity ID and statistics stay the same. Needs byd_hvs with "Aggregate modules"; the values are calculated
-  exactly like the package templates (unavailable below 90 % of the cells), once per byd_hvs poll. **You already have
+  exactly like the package templates (unavailable below 90 % of the cells), once per byd_hvs poll. From 1.0.1, when
+  the byd_hvs sensors "Modules" / "Towers" are disabled, the integration counts towers and modules from the module
+  sensors (disabled modules count too, the 90 % check stays; without "Module Cell Count" the largest module is the
+  measure) – up to 1.0.0 the four were unavailable then. **You already have
   these sensors?** Nothing changes: if one of the four IDs is taken, the integration does not create that sensor and
   never touches yours – no `…_2`. Switching is optional: remove the YAML package or the template helpers; with the
   YAML package restart Home Assistant and delete the orphaned sensors under Settings → Devices & services → Entities
@@ -431,7 +440,9 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
 - **Tells you what is missing** (from 0.8.0): notices under **Settings → Repairs** when byd_hvs is not set up, when the
   module sensors are missing ("Aggregate modules" is off in byd_hvs), when the balancing sensor is disabled (the
   byd_hvs default) or (from 0.9.0) when the battery address is missing or key-figure sensors of a removed YAML package
-  are left orphaned in the registry. Each notice says how to fix it and disappears by itself, without a restart; a notice you
+  are left orphaned in the registry, or (from 1.0.1) when the byd_hvs sensors "Modules", "Module Cell Count" or, with
+  several towers, "Towers" are disabled (the cell warning, the battery control's nominal capacity and the YAML
+  templates need them). Each notice says how to fix it and disappears by itself, without a restart; a notice you
   **ignore** stays ignored, across restarts too. No false alarms: the first check runs 2 minutes after Home Assistant
   has started, a finding must still hold a minute later, and while the battery cannot be reached nothing is claimed
   about missing sensors. The setup dialog and "Configure" show the same

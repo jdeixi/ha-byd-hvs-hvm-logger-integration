@@ -12,6 +12,8 @@ Gegen Fehlalarm:
   das Lesen ist an, das Feld ist leer.
 - „Kennzahl-Sensoren liefern nichts mehr“ (ab 0.9.0): nur wenn ein fremder Sensor unter einer der vier festen IDs nur
   noch im Register steht (Zustand ``restored``) – zweimal hintereinander, also frühestens 3 Minuten nach dem Start.
+- „Kopf-Sensoren deaktiviert“ (ab 1.0.1): „Modules“, „Module Cell Count“ oder bei mehreren Türmen „Towers“ von
+  byd_hvs ist deaktiviert und keiner mit derselben Kennung lebt; nur wenn byd_hvs lebt und Modul-Sensoren da sind.
 
 „Ignorieren“ bleibt: Home Assistant vergisst es, sobald ein Hinweis gelöscht wird. Beim bloßen Neuladen der Integration
 (z. B. nach „Konfigurieren“) bleiben die Hinweise deshalb stehen; entfernt werden sie, wenn die Ursache weg ist oder die
@@ -115,6 +117,8 @@ class Hinweise:
                                               "kennzahlen": ", ".join(b.kennzahlen_verwaist),
                                               # ab 0.11.0: je Sensor ein Link, der die Entitäten gefiltert öffnet (P18)
                                               "kennzahlen_links": ", ".join(f"[{e}](/config/entities?search={e})" for e in b.kennzahlen_verwaist),
+                                              # ab 1.0.1: deaktivierte Kopf-Sensoren von byd_hvs, je einer mit Link
+                                              "kopf_links": ", ".join(f"[{e}](/config/entities?search={e})" for e in b.kopf_aus),
                                               **pruefung.links(self.hass)})
                 if key not in self.aktiv:
                     _LOGGER.info("Hinweis unter Reparaturen: %s", key)
