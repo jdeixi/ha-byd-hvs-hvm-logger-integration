@@ -133,6 +133,7 @@ def connect(path):
         raise SystemExit(f"{path}: Datenbank aus einer Vorabversion – bitte löschen und neu einlesen")
     db.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
     redecode(db)
+    relabel(db)
     return db
 
 
@@ -161,6 +162,18 @@ def redecode(db):
     return n
 
 
+def relabel(db):
+    """Kalibrier-Texte älterer Versionen („SOC 6 → 9 %“ bei Code 8/9/10) auf die Schreibweise von cal_info() bringen.
+    Läuft bei jedem Öffnen; nach dem ersten Mal findet die Abfrage nichts mehr (Code über den Index)."""
+    rows = db.execute("SELECT id, code, soc, soc_target FROM events WHERE code IN (8, 9, 10) AND soc IS NOT NULL "
+                      "AND soc_target IS NOT NULL AND info LIKE 'SOC % → % %'").fetchall()
+    for rid, code, soc, ziel in rows:
+        db.execute("UPDATE events SET info = ? WHERE id = ?", (cal_info(code, soc, ziel), rid))
+    if rows:
+        db.commit()
+    return len(rows)
+
+
 def le16(b, i, signed=False):
     v = b[i] | (b[i + 1] << 8)
     return v - 65536 if signed and v >= 32768 else v
@@ -180,6 +193,16 @@ def warnings(b):
     return out
 
 
+def cal_info(code, soc, ziel):
+    """Zusatztext einer Kalibrierung (ab Paket 1.35.1). Bei Code 9 (fein) springt der Ladestand nicht: Byte 9 ist der
+    angezeigte Ladestand (ganze Zahl, abgeschnitten), Byte 10 das Ziel laut Zellspannung; das BMS führt die Anzeige danach
+    schrittweise nach (an einer HVS nachgerechnet). Code 8 (grob) wird gleich beschriftet, dort ist das nicht nachgemessen.
+    Code 10 („stop“) nennt, was danach noch offen war. Code 16 setzt an den Enden wirklich auf 1 bzw. 100 % – dort bleibt der Pfeil."""
+    if code == 16:
+        return f"SOC {soc} → {ziel} %"
+    return f"angezeigt {soc} % · Ziel {ziel} %" + (" (Rest)" if code == 10 else "")
+
+
 def decode(code, b):
     """Felder aus den 23 Datenbytes – nur was geprüft ist, sonst leer."""
     out = {}
@@ -194,7 +217,7 @@ def decode(code, b):
             out["u_out"] = uout if uout >= 50 else None
             if code in CALIBRATION:
                 out["soc_target"] = b[10]
-                out["info"] = f"SOC {b[9]} → {b[10]} %"
+                out["info"] = cal_info(code, b[9], b[10])
             elif b[10] <= 100:
                 out["soh"] = b[10]
     elif code in NUMBERS:
@@ -572,7 +595,7 @@ def cmd_info(db, tz):
         _say(f"  {code:>4}  {NAMES_DE.get(event, event):36s} {cnt:6d}   zuletzt {last}")
     _say("Letzte SOC-Feinkalibrierungen:")
     for c in s["kalibrierungen"]:
-        _say(f"  {c['zeit']}  SOC {c['soc']} → {c['ziel']} %  tiefste Zelle {c['umin_mv']} mV  Strom {c['strom_a']} A")
+        _say(f"  {c['zeit']}  {cal_info(9, c['soc'], c['ziel'])}  tiefste Zelle {c['umin_mv']} mV  Strom {c['strom_a']} A")
     if s["letzter_fehler"]:
         _say("Letzter Fehler:", s["letzter_fehler"])
 

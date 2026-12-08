@@ -25,6 +25,15 @@ Entlade-Bremse, Lade-Bremse und Wächter des Pakets – hier wird nichts „verb
 Die Quellen (Türme, Module je Turm, Zellen je Modul, Modul-Sensoren mit ``cell_voltages``) werden wie in pruefung.py
 über Plattform und ``unique_id`` von byd_hvs gefunden, nicht über den Namen der Entität. Gerechnet wird einmal je
 Abfrage von byd_hvs, nicht einmal je Modul.
+
+**Gerät (ab 0.10.1):** Die vier Sensoren hängen am Gerät des Akkus von byd_hvs, dort, wo auch die Zellen stehen. So
+hießen sie schon als Template-Helfer („BYD Akku Zellen-Spreizung“). Gibt es kein Gerät von byd_hvs, hängen sie am Gerät
+der Integration. Ein eigener Name im Register hilft dabei nicht, weil Home Assistant den Namen des Geräts davorsetzt.
+Wie man an ein fremdes Gerät hängt, hat Home Assistant geändert (im Quelltext nachgesehen):
+- ab 2025.8 nimmt die Plattform ``entity.device_entry``, wenn ``device_info`` fehlt – so hängt die Integration an.
+  Ab 2026.8 *muss* es so sein: Ein Verweis über die Kennungen (``DeviceInfo``) legt dort ein zweites Gerät mit
+  derselben Kennung an (im Wegwerf-HA 2026.12 gesehen).
+- vor 2025.8 überschreibt die Plattform ``device_entry``; dort geht nur der Verweis über die Kennungen.
 """
 
 from __future__ import annotations
@@ -36,9 +45,10 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfElectricPotential
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION, UnitOfElectricPotential
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.start import async_at_started
@@ -76,6 +86,10 @@ _KOPF = re.compile(r"_(towers|modules|module_cell_count)$")
 
 # Stand je Sensor (für die Diagnose)
 EIGEN, FREMD, WARTET = "integration", "fremd", "wartet auf den Start"
+# Gerät der vier Sensoren (für die Diagnose)
+AM_AKKU, AM_LOGGER = "akku (byd_hvs)", "integration"
+# Neuer Weg an ein fremdes Gerät (ab HA 2025.8): die Plattform nimmt ``entity.device_entry``, wenn ``device_info`` fehlt
+GERAET_DIREKT = (MAJOR_VERSION, MINOR_VERSION) >= (2025, 8)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -146,6 +160,7 @@ class Kennzahlen:
         self._add: AddEntitiesCallback | None = None
         self._angelegt: set[str] = set()
         self._entscheiden = False  # erst nach dem Start von Home Assistant darf eine freie ID belegt werden
+        self.geraet: str | None = None  # AM_AKKU / AM_LOGGER, sobald ein Sensor angelegt wurde
 
     # --- Anmelden der Entitäten ---
 
@@ -217,9 +232,25 @@ class Kennzahlen:
                 _LOGGER.info("Kennzahl-Sensor %s: die ID ist frei – die Integration legt ihn an", k.entity_id)
             self._angelegt.add(key)
             self.stand[key] = EIGEN
-            neu.append(KennzahlSensor(self.entry, self, key))
+            if not neu:  # einmal je Durchgang: am Gerät des Akkus, sonst am Gerät der Integration
+                akku = self.akku_geraet()
+                self.geraet = AM_AKKU if akku else AM_LOGGER
+            neu.append(KennzahlSensor(self.entry, self, key, akku))
         if neu:
             self._add(neu)
+
+    @callback
+    def akku_geraet(self):
+        """Das Gerät des Akkus aus byd_hvs (Eintrag im Geräte-Register): das Gerät eines seiner Sensoren, erst
+        Türme/Module/Zellen je Modul, dann die Modul-Sensoren. Ohne Gerät von byd_hvs: None."""
+        kopf, module = self._quellen()
+        register, geraete = er.async_get(self.hass), dr.async_get(self.hass)
+        for eid in (eid for gruppe in (*kopf.values(), *module.values()) for eid in gruppe):
+            e = register.async_get(eid)
+            d = geraete.async_get(e.device_id) if e is not None and getattr(e, "device_id", None) else None
+            if d is not None and d.identifiers:
+                return d
+        return None
 
     # --- Quellen finden und verfolgen ---
 
@@ -317,7 +348,7 @@ class Kennzahlen:
                 cb()
 
     def diagnose(self) -> dict[str, Any]:
-        return {"sensoren": dict(self.stand), "quelle": dict(self.quelle)}
+        return {"sensoren": dict(self.stand), "quelle": dict(self.quelle), "geraet": self.geraet}
 
 
 class KennzahlSensor(SensorEntity):
@@ -328,7 +359,7 @@ class KennzahlSensor(SensorEntity):
     _attr_device_class = SensorDeviceClass.VOLTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
 
-    def __init__(self, entry: ConfigEntry, kennzahlen: Kennzahlen, key: str) -> None:
+    def __init__(self, entry: ConfigEntry, kennzahlen: Kennzahlen, key: str, akku=None) -> None:
         k = KENNZAHLEN[key]
         self._kennzahlen = kennzahlen
         self._key = key
@@ -338,7 +369,12 @@ class KennzahlSensor(SensorEntity):
         self._attr_native_unit_of_measurement = k.einheit
         self._attr_suggested_display_precision = k.stellen
         self._attr_icon = k.icon
-        self._attr_device_info = device_info(entry)
+        if akku is None:  # kein Gerät von byd_hvs: das Gerät der Integration
+            self._attr_device_info = device_info(entry)
+        elif GERAET_DIREKT:  # neuer Weg: direkt an das Gerät des Akkus, ohne device_info
+            self.device_entry = akku
+        else:  # alter Weg: Verweis über die Kennungen – Home Assistant fügt die Integration dort als Eintrag hinzu
+            self._attr_device_info = DeviceInfo(identifiers=set(akku.identifiers))
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self._kennzahlen.add_listener(self.async_write_ha_state))

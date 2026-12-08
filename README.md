@@ -193,13 +193,19 @@ Wechselrichters sind genauer.
   des Paketteils (`letzte_kalibrierung_soc`, `kalibrierungen_30_tage`, `letzter_fehler`, `akku_uhr_versatz_s`,
   `letzter_lauf` …) plus `quelle` und `liest_gerade`. Die Zusammenfassung wird stündlich und nach jedem Lesen neu
   berechnet.
-- **Grobkalibrierung** (ab 0.7.1): „SOC calibration rough“ wird wie die Feinkalibrierung entschlüsselt (SOC vorher →
-  Ziel, Spannungen, Strom, Zellen, Temperaturen) und bleibt über 90 Tage hinaus in der Liste. Schon gespeicherte
+- **Grobkalibrierung** (ab 0.7.1): „SOC calibration rough“ wird wie die Feinkalibrierung entschlüsselt (angezeigter
+  SOC und Ziel, Spannungen, Strom, Zellen, Temperaturen) und bleibt über 90 Tage hinaus in der Liste. Schon gespeicherte
   Einträge werden beim nächsten Start nachträglich entschlüsselt. Der Sensor zählt weiter nur Feinkalibrierungen.
 - **„Events additional info“** (ab 0.9.0): Der Zusatzeintrag zu jedem „Events record“ wird entschlüsselt – SOC, SoH,
   Akku- und Ausgangsspannung, Nummer der höchsten und tiefsten Zelle, des wärmsten und kältesten Fühlers und die
   anstehenden Warnungen des BMS. Die Karte (Akku-Zellen ab 0.27.0, Kartenpaket 1.31.0) zeigt das im BMS-Log-Fenster.
   Schon gespeicherte Einträge werden beim nächsten Start nachträglich entschlüsselt.
+- **Kalibrierungen ohne „Sprung“** (ab 0.10.1): Der Zusatztext heißt „angezeigt 6 % · Ziel 9 %“ statt „SOC 6 → 9 %“,
+  beim Ende einer Kalibrierung („SOC calibration stop“) mit „(Rest)“. Bei der Feinkalibrierung springt der Ladestand
+  nicht: Das BMS führt die Anzeige danach schrittweise nach (die Grobkalibrierung wird gleich beschriftet, dort ist das
+  nicht nachgemessen). Die Sprünge an den Enden (auf 1 bzw. 100 %)
+  behalten den Pfeil. Schon gespeicherte Einträge schreibt die Integration beim nächsten Start einmal um. Das Attribut
+  `letzte_kalibrierung_soc` bleibt „6 → 9 %“; die Karten (ab Kartenpaket 1.35.1) bauen den Text aus `kalibrierungen`.
 
 ## Frühwarnung (ab 0.3.0)
 
@@ -233,6 +239,13 @@ ohne Neustart.
 
 - **Feste Entitäts-IDs**, auch wenn Home Assistant auf Englisch läuft: Karten, Blueprints und der Importer des Pakets
   erwarten genau diese.
+- **Gerät (ab 0.10.1):** Die vier hängen am Gerät des Akkus von byd_hvs, so wie früher die Template-Helfer.
+  - Der Name des Geräts steht vorne, sie heißen also z. B. „BYD Akku Zellen-Spreizung“.
+  - Gibt es kein Gerät von byd_hvs, hängen sie am Gerät der Integration („BYD HVS/HVM Logger …“).
+  - Schaltet man byd_hvs aus, sind die vier mit dem Gerät aus. Schaltet man es wieder ein, sind sie nach etwa 30 s
+    zurück, ohne Neustart.
+  - Bis 0.10.0 hingen sie am Gerät der Integration. Nach dem Update wechseln sie beim nächsten Start von selbst das
+    Gerät, Entitäts-ID und Statistik bleiben.
 - **Voraussetzung:** byd_hvs mit „Module zusammenfassen“. Gerechnet wird wie in den Vorlagen des Pakets: dieselben
   Einheiten, dasselbe Runden, „nicht verfügbar“, sobald weniger als 90 % der Zellen da sind. Neu ist nur: ein Wert je
   Abfrage von byd_hvs statt einer je Modul.
@@ -313,7 +326,12 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   decoded like the fine calibration (entries already stored on the next start); the sensor still counts only
   fine calibrations. From 0.9.0 "Events additional info" (the extra entry for every "Events record") is decoded too:
   SOC, SoH, battery and output voltage, the numbers of the highest and lowest cell and of the warmest and coldest
-  probe, and the pending BMS warnings (shown by the cell card from 0.27.0, card package 1.31.0).
+  probe, and the pending BMS warnings (shown by the cell card from 0.27.0, card package 1.31.0). From 0.10.1 the extra
+  text of a calibration reads "angezeigt 6 % · Ziel 9 %" (shown / target) instead of "SOC 6 → 9 %", with "(Rest)" at
+  the end of a calibration: with fine calibration the state of charge does not jump, the BMS moves the display there
+  step by step (rough calibration gets the same labels; not measured there). The jumps at the ends (to 1 or 100 %) keep the arrow. Stored entries are rewritten once on the next start.
+  The attribute `letzte_kalibrierung_soc` stays "6 → 9 %"; the cards (card package 1.35.1 or later) build the text
+  from `kalibrierungen`.
 - **Battery address** (from 0.9.0): to read the BMS log the integration needs the battery's address on your network.
   It lives in the integration's **own settings** (Configure → "Battery address" and "Battery port", default 8080).
   The setup dialog and "Configure" suggest the address that byd_hvs polls; what you submit is what gets saved.
@@ -380,7 +398,11 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   lowest and highest cell voltage (`sensor.akku_tiefste_zellspannung`, `sensor.akku_hochste_zellspannung`, V). They
   replace the YAML package `helfer/byd_akku_zellen.yaml` and the four template helpers of the card package: no file,
   no `configuration.yaml`, no restart. The entity IDs are fixed, also in an English Home Assistant, because the cards,
-  blueprints and the importer expect exactly these. Needs byd_hvs with "Aggregate modules"; the values are calculated
+  blueprints and the importer expect exactly these. From 0.10.1 they belong to the battery device of byd_hvs, like the template helpers did, so
+  the device name comes first (e.g. "BYD Akku Zellen-Spreizung"). Without a byd_hvs device they belong to the
+  integration's own device. When byd_hvs is disabled, the four are disabled with its device. When it is enabled again,
+  they are back after about 30 s without a restart. After updating from 0.10.0 they move to the battery device at the
+  next start; entity ID and statistics stay the same. Needs byd_hvs with "Aggregate modules"; the values are calculated
   exactly like the package templates (unavailable below 90 % of the cells), once per byd_hvs poll. **You already have
   these sensors?** Nothing changes: if one of the four IDs is taken, the integration does not create that sensor and
   never touches yours – no `…_2`. Switching is optional: remove the YAML package or the template helpers; with the
