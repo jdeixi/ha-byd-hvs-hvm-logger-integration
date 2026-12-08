@@ -112,7 +112,10 @@ class Hinweise:
                 ir.async_create_issue(
                     self.hass, DOMAIN, key, is_fixable=False, severity=ir.IssueSeverity.WARNING, translation_key=key,
                     translation_placeholders={"sensoren": ", ".join(b.balancing_aus),
-                                              "kennzahlen": ", ".join(b.kennzahlen_verwaist), **pruefung.links(self.hass)})
+                                              "kennzahlen": ", ".join(b.kennzahlen_verwaist),
+                                              # ab 0.11.0: je Sensor ein Link, der die Entitäten gefiltert öffnet (P18)
+                                              "kennzahlen_links": ", ".join(f"[{e}](/config/entities?search={e})" for e in b.kennzahlen_verwaist),
+                                              **pruefung.links(self.hass)})
                 if key not in self.aktiv:
                     _LOGGER.info("Hinweis unter Reparaturen: %s", key)
                 self.aktiv.add(key)

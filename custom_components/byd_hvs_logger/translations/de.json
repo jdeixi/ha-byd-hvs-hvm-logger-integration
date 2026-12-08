@@ -61,6 +61,9 @@
       "energy_bad": "Die Zähler passen nicht zum BMS (letzte {tage} Tage: geladen {ein}, entladen {eout}; in der Gegenrichtung gezählt {falsch}). Erwartet etwa 1,0–1,1 und höchstens 0,3 – vertauscht oder falscher Sensor?",
       "energy_error": "Zähler nicht prüfbar: {fehler}",
       "logs_bad": "Tageslogs nicht möglich: {fehler}",
+      "logs_pfad": "Tageslogs: Bitte einen vollständigen Pfad eintippen, der mit / beginnt – z. B. /share/akkulogs (Home Assistant OS), /media/akkulogs/byd (Home Assistant Container: Pfad im Container) oder /config/byd_hvs_logger/tage.",
+      "logs_nur_hvs": "Tageslogs nicht möglich: Das Format des BYD-Loggers gibt es bisher nur für HVS (hier {typ}).",
+      "logs_tuerme": "Tageslogs nicht möglich: Das Format des BYD-Loggers hat Platz für höchstens {max} Türme (hier {n}).",
       "adresse_bad": "Nur die IP-Adresse oder den Namen des Akkus eintragen, zum Beispiel 192.168.16.254 – ohne http:// und ohne Port."
     }
   },
@@ -83,7 +86,7 @@
     },
     "kennzahl_verwaist": {
       "title": "Kennzahl-Sensoren liefern nichts mehr",
-      "description": "Diese Sensoren stehen nur noch im Register und liefern keine Werte: `{kennzahlen}`. Sie stammen aus einem YAML-Paket oder einem Template-Helfer, den es nicht mehr gibt. Solange die Einträge stehen, legt die Integration ihre eigenen Sensoren unter diesen Entitäts-IDs nicht an – Karten und Automationen des Pakets bekommen dann keine Werte.\n\n**So geht es:** Einstellungen → Geräte & Dienste → Entitäten → den Sensor öffnen → Zahnrad → **Löschen**, für jeden genannten Sensor. Die Integration legt ihn danach von selbst unter derselben Entitäts-ID an, ohne Neustart. Verlauf und Langzeitstatistik laufen weiter. [Mehr dazu in der Anleitung]({l_hilfe})\n\nDieser Hinweis verschwindet von selbst, sobald die Einträge gelöscht sind oder die Sensoren wieder Werte liefern."
+      "description": "Diese Sensoren stehen nur noch im Register und liefern keine Werte: {kennzahlen_links}. Sie stammen aus einem YAML-Paket oder einem Template-Helfer, den es nicht mehr gibt. Solange die Einträge stehen, legt die Integration ihre eigenen Sensoren unter diesen Entitäts-IDs nicht an – Karten und Automationen des Pakets bekommen dann keine Werte.\n\n**So geht es, für jeden genannten Sensor:**\n1. Auf den Sensor oben tippen. Die Liste der Entitäten öffnet sich mit ihm (bei älteren Home-Assistant-Versionen die Entitäts-ID ins Suchfeld eingeben).\n2. Den Eintrag öffnen → Zahnrad → **Löschen**.\n\nDie Integration legt den Sensor danach von selbst unter derselben Entitäts-ID an, ohne Neustart. Verlauf und Langzeitstatistik laufen weiter.\n\n**Warum kein Knopf zum Löschen?** Die Einträge gehören nicht zu dieser Integration, und eine Integration darf nur löschen, was sie selbst angelegt hat. [Mehr dazu in der Anleitung]({l_hilfe})\n\nDieser Hinweis verschwindet von selbst, sobald die Einträge gelöscht sind oder die Sensoren wieder Werte liefern."
     }
   },
   "entity": {

@@ -94,7 +94,8 @@ HVS 12,8).
   Turm 2/3 sind aus dem Namensmuster von byd_hvs erschlossen; ob der BYD-Logger die Dateien lädt, ist offen. Bei einem
   Turm ändert sich nichts.
 - **Einschalten:** Konfigurieren → „Tageslogs – Ordner“ → den vollständigen Pfad **eintippen** (ein Textfeld, keine
-  Auswahl). Leer = aus. Gilt, wenn die Integration das Archiv schreibt.
+  Auswahl). Leer = aus. Gilt, wenn die Integration das Archiv schreibt. Passt etwas nicht, sagt der Dialog ab 0.11.0
+  in der Sprache von Home Assistant genau, was (Pfad ohne `/` am Anfang, HVM statt HVS, zu viele Türme).
 - **Ordner:** Es muss ihn schon geben.
   - **Home Assistant OS:** am besten eine in HA eingebundene Freigabe (Einstellungen → System → Speicher →
     Netzwerkspeicher hinzufügen, Verwendung „Freigabe“ → `/share/<Name>`).
@@ -253,7 +254,9 @@ ohne Neustart.
   belegt, legt die Integration diesen Sensor nicht an und fasst deinen nicht an. Es entsteht kein `…_2`.
 - **Umsteigen** ist freiwillig: das YAML-Paket bzw. die Template-Helfer entfernen. Beim YAML-Paket danach Home
   Assistant neu starten und die verwaisten Sensoren unter Einstellungen → Geräte & Dienste → Entitäten löschen (ein
-  Hinweis unter „Reparaturen“ nennt sie). Die Integration legt sie dann von selbst unter denselben IDs an, ohne
+  Hinweis unter „Reparaturen“ nennt sie, ab 0.11.0 mit je einem Link, der die Entitäten-Liste mit dem Sensor öffnet).
+  Einen Knopf zum Löschen gibt es nicht: Die Einträge gehören nicht zur Integration, und eine Integration darf nur
+  löschen, was sie selbst angelegt hat. Die Integration legt sie dann von selbst unter denselben IDs an, ohne
   Neustart. Verlauf und Langzeitstatistik hängen an der Entitäts-ID und laufen weiter; es fehlen nur die Minuten
   dazwischen.
 - Unter „Diagnosedaten herunterladen“ steht je Sensor, ob er von der Integration kommt oder wem die ID sonst gehört.
@@ -271,7 +274,7 @@ nichts.
   | **Modul-Sensoren fehlen** | die Karte „Akku-Zellen“ zeigt keine Zellen, das Tagesarchiv bleibt leer | in byd_hvs „Module zusammenfassen“ (aggregate_modules) einschalten |
   | **Balancing-Sensor ist deaktiviert** (bei byd_hvs ab Werk so) | Karten und Archiv zeigen nicht, welche Zellen ausgeglichen werden | in byd_hvs den Sensor „Balancing Status“ aktivieren, je Turm einer – oder den Hinweis ignorieren |
   | **Adresse des Akkus fehlt** (ab 0.9.0; nur wenn die Integration das BMS-Log selbst lesen soll) | das BMS-Log wird nicht gelesen | unter „Konfigurieren“ die Adresse eintragen (byd_hvs liefert den Vorschlag) – oder „BMS-Log lesen alle (h)“ auf 0 stellen |
-  | **Kennzahl-Sensoren liefern nichts mehr** (ab 0.9.0; ein Sensor aus dem entfernten YAML-Paket steht nur noch im Register) | Karten und Automationen des Pakets bekommen keine Werte | die genannten Sensoren unter Entitäten löschen – die Integration legt sie dann selbst an |
+  | **Kennzahl-Sensoren liefern nichts mehr** (ab 0.9.0; ein Sensor aus dem entfernten YAML-Paket steht nur noch im Register) | Karten und Automationen des Pakets bekommen keine Werte | die genannten Sensoren unter Entitäten löschen (ab 0.11.0 führt je ein Link im Hinweis hin) – die Integration legt sie dann selbst an |
 
   Jeder Hinweis nennt den Weg und verschwindet **von selbst**, sobald die Ursache weg ist – ohne Neustart.
   Wer einen Hinweis nicht braucht, klickt darin auf **Ignorieren**; das bleibt so, auch nach einem Neustart.
@@ -374,7 +377,9 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   container as a volume, e.g. `/mnt/nas/akkulogs:/media/akkulogs`, and enter a subfolder as the container sees it,
   e.g. `/media/akkulogs/byd` – if the share is not connected, the subfolder is missing and nothing is written;
   only a folder below
-  `/config/byd_hvs_logger/` is created automatically, nothing is written below `/config/www`). The same nightly run
+  `/config/byd_hvs_logger/` is created automatically, nothing is written below `/config/www`; from 0.11.0 the dialog
+  says in Home Assistant's language what does not fit: path without a leading `/`, HVM instead of HVS, too many
+  towers). The same nightly run
   then also writes the previous day with **every poll** (about every 20 s) as `YYYYMMDD_BATT.log`,
   `YYYYMMDD_BYD_BMS1.log` and `YYYYMMDD_BYD_BMS1_SEC.log`, built like the day logs of the "BYD-Logger mit
   Ladeleistungsbegrenzung" tool (compared with 301 days of real logs of an HVS 12.8; the BYD-Logger loads them via
@@ -410,7 +415,9 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   these sensors?** Nothing changes: if one of the four IDs is taken, the integration does not create that sensor and
   never touches yours – no `…_2`. Switching is optional: remove the YAML package or the template helpers; with the
   YAML package restart Home Assistant and delete the orphaned sensors under Settings → Devices & services → Entities
-  (a notice under Repairs lists them). The integration then creates them by itself under the same IDs, without a
+  (a notice under Repairs lists them, from 0.11.0 with a link per sensor that opens the entity list with it; there is no
+  delete button, because the entries do not belong to this integration and an integration may only delete what it
+  created itself). The integration then creates them by itself under the same IDs, without a
   restart; history and long-term statistics follow the entity ID and continue.
 - **Tells you what is missing** (from 0.8.0): notices under **Settings → Repairs** when byd_hvs is not set up, when the
   module sensors are missing ("Aggregate modules" is off in byd_hvs), when the balancing sensor is disabled (the

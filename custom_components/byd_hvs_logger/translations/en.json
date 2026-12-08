@@ -61,6 +61,9 @@
       "energy_bad": "The counters do not match the BMS (last {tage} days: charged {ein}, discharged {eout}; counted in the wrong direction {falsch}). Expected about 1.0–1.1 and at most 0.3 – swapped or wrong sensor?",
       "energy_error": "Counters cannot be checked: {fehler}",
       "logs_bad": "Daily logs are not possible: {fehler}",
+      "logs_pfad": "Daily logs: please type a full path starting with / – e.g. /share/akkulogs (Home Assistant OS), /media/akkulogs/byd (Home Assistant Container: the path inside the container) or /config/byd_hvs_logger/tage.",
+      "logs_nur_hvs": "Daily logs are not possible: the BYD logger format exists only for HVS so far (here {typ}).",
+      "logs_tuerme": "Daily logs are not possible: the BYD logger format has room for at most {max} towers (here {n}).",
       "adresse_bad": "Enter only the IP address or host name of the battery, for example 192.168.16.254 – without http:// and without a port."
     }
   },
@@ -83,7 +86,7 @@
     },
     "kennzahl_verwaist": {
       "title": "Key-figure sensors no longer deliver values",
-      "description": "These sensors exist only in the registry and deliver no values: `{kennzahlen}`. They come from a YAML package or a template helper that is gone. As long as the entries are there, the integration does not create its own sensors under these entity IDs – the cards and automations of the package then get no values.\n\n**How to fix it:** Settings → Devices & services → Entities → open the sensor → cog wheel → **Delete**, for each sensor listed. The integration then creates it by itself under the same entity ID, without a restart. History and long-term statistics continue. [More in the guide]({l_hilfe})\n\nThis notice disappears by itself as soon as the entries are deleted or the sensors deliver values again."
+      "description": "These sensors exist only in the registry and deliver no values: {kennzahlen_links}. They come from a YAML package or a template helper that is gone. As long as the entries are there, the integration does not create its own sensors under these entity IDs – the cards and automations of the package then get no values.\n\n**How to fix it, for each sensor listed:**\n1. Tap the sensor above. The entity list opens with it (on older Home Assistant versions, type the entity ID into the search field).\n2. Open the entry → cog wheel → **Delete**.\n\nThe integration then creates the sensor by itself under the same entity ID, without a restart. History and long-term statistics continue.\n\n**Why is there no delete button?** The entries do not belong to this integration, and an integration may only delete what it created itself. [More in the guide]({l_hilfe})\n\nThis notice disappears by itself as soon as the entries are deleted or the sensors deliver values again."
     }
   },
   "entity": {

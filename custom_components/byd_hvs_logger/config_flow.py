@@ -111,7 +111,7 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
-        ph: dict[str, str] = {"ein": "–", "eout": "–", "falsch": "–", "tage": "0", "fehler": "",
+        ph: dict[str, str] = {"ein": "–", "eout": "–", "falsch": "–", "tage": "0", "fehler": "", "typ": "–", "max": "–", "n": "–",
                               **pruefung.zeichen(pruefung.pruefen(self.hass)), **pruefung.links(self.hass)}
         o = self._entry.options
         rt = getattr(self._entry, "runtime_data", None)
@@ -134,9 +134,10 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
                                   falsch=" / ".join(fmt(x) for x in c["falsch"]))
             logs = str(user_input.get(CONF_LOGS_DIR) or "").strip()
             if not errors and logs and logs != str(o.get(CONF_LOGS_DIR) or "") and rt is not None:
-                why = await rt.archiv.async_check_logs(logs)
-                if why:
-                    errors["base"], ph["fehler"] = "logs_bad", why
+                g = await rt.archiv.async_logs_grund(logs)
+                if g:
+                    errors["base"] = g[0]
+                    ph.update(g[1])
             if not errors:
                 data = _mit_adresse({**o, **user_input, CONF_LOGS_DIR: logs}, user_input)
                 for key in _ENERGY:  # geleertes Feld = ohne Zähler

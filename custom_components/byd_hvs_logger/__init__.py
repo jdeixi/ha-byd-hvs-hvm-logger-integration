@@ -348,6 +348,15 @@ class BmsScheduler(_Listeners):
         return True
 
 
+# Gründe der Tageslog-Prüfung als Text (Protokoll, Tests); im Optionen-Dialog kommen sie übersetzt aus translations/
+LOGS_GRUND = {
+    "logs_pfad": ("Bitte einen vollständigen Pfad eintippen, der mit / beginnt – z. B. /share/akkulogs (Home Assistant OS), "
+                  "/media/akkulogs/byd (Home Assistant Container: Pfad im Container) oder /config/byd_hvs_logger/tage."),
+    "logs_nur_hvs": "Das Format des BYD-Loggers gibt es bisher nur für HVS (hier {typ}).",
+    "logs_tuerme": "Das Format des BYD-Loggers hat Platz für höchstens {max} Türme (hier {n}).",
+}
+
+
 class ArchivScheduler(_Listeners):
     """Schreibt das Tagesarchiv selbst („intern“, täglich ab 00:20) oder überlässt es der Automation des Paketteils
     archiv („skript“ – dann stößt nur der Knopf deren Aktion an). Prüft alle 5 min, ob ein Lauf fällig ist: Das holt
@@ -519,21 +528,29 @@ class ArchivScheduler(_Listeners):
             self._notify()
         return res["ok"], res["result"]
 
-    async def async_check_logs(self, folder: str) -> str | None:
-        """Ordner und Akku für die Tageslogs prüfen (Optionen-Dialog): None = in Ordnung, sonst der Grund."""
+    async def async_logs_grund(self, folder: str) -> tuple[str, dict[str, str]] | None:
+        """Ordner und Akku für die Tageslogs prüfen (Optionen-Dialog): None = in Ordnung, sonst (Fehler-Schlüssel des
+        Dialogs, Platzhalter). Die drei festen Gründe stehen ab 0.11.0 übersetzt in translations/ (logs_pfad,
+        logs_nur_hvs, logs_tuerme); alles Weitere kommt als Text in logs_bad."""
         if not os.path.isabs(folder):
-            return ("Bitte einen vollständigen Pfad eintippen, der mit / beginnt – z. B. /share/akkulogs (Home Assistant OS), "
-                    "/media/akkulogs/byd (Home Assistant Container: Pfad im Container) oder /config/byd_hvs_logger/tage.")
+            return "logs_pfad", {}
         typ, towers = self.hass.states.get(f"sensor.{BYD_PREFIX}_battery_type"), self.hass.states.get(f"sensor.{BYD_PREFIX}_towers")
         if typ is not None and typ.state not in ("unknown", "unavailable", "") and typ.state.upper() != "HVS":
-            return f"Das Format des BYD-Loggers gibt es bisher nur für HVS (hier {typ.state})."
+            return "logs_nur_hvs", {"typ": typ.state}
         if towers is not None and towers.state.isdigit() and int(towers.state) > archiv_core.LOGS_MAX_TOWERS:
-            return (f"Das Format des BYD-Loggers hat Platz für höchstens {archiv_core.LOGS_MAX_TOWERS} Türme "
-                    f"(hier {towers.state}).")
+            return "logs_tuerme", {"max": str(archiv_core.LOGS_MAX_TOWERS), "n": towers.state}
         path, why = self._db_path()
-        if why:
-            return why
-        return await self.hass.async_add_executor_job(archiv_reader.logs_check, path, self.out_dir, folder)
+        if not why:
+            why = await self.hass.async_add_executor_job(archiv_reader.logs_check, path, self.out_dir, folder)
+        return ("logs_bad", {"fehler": why}) if why else None
+
+    async def async_check_logs(self, folder: str) -> str | None:
+        """Wie async_logs_grund, als deutscher Text (Protokoll, Tests): None = in Ordnung, sonst der Grund."""
+        g = await self.async_logs_grund(folder)
+        if g is None:
+            return None
+        key, ph = g
+        return ph["fehler"] if key == "logs_bad" else LOGS_GRUND[key].format(**ph)
 
     async def async_check_energy(self, energy: tuple[str, str]) -> dict:
         """Akku-Zähler gegen das BMS prüfen (Optionen-Dialog)."""
