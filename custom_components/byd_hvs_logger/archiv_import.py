@@ -17,7 +17,9 @@ from . import archiv_core as core, archiv_reader
 
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _LISTS = ("dt", "soc", "p", "u", "tmin", "tmax", "lo")
+_TOWER = ("ts", "ul")  # ab 1.1.0, nur bei mehreren Türmen: je Zeile eine Liste mit einem Wert je Turm (Zahl oder null)
 _ENTRY = ("n", "socMin", "socMax", "spMax", "lo", "swMin")
+TW = True  # nimmt _TOWER an (die Karte fragt das über GET ab und schickt die Listen sonst nicht mit)
 
 
 class ImportFehler(Exception):
@@ -46,8 +48,12 @@ def _valid(x) -> bool:
         if not all(re.fullmatch(r"[0-9a-f|]*", b) for b in o["bal"]):
             return False
         towers = o.get("towers", [])
+        for k in _TOWER:  # nur mit „towers“, je Zeile genau ein Wert je Turm
+            if k in o and not (towers and isinstance(o[k], list) and len(o[k]) == n and all(
+                    isinstance(r, list) and len(r) == len(towers) and all(map(_num, r)) for r in o[k])):
+                return False
         return (o["v"] == 2) == bool(towers) and all(type(t[k]) is int for t in towers for k in ("t", "modules", "per")) and (
-            not set(o) - {"v", "day", "step", "cells", "per", "t0", "towers", "cv", "bal", *_LISTS})
+            not set(o) - {"v", "day", "step", "cells", "per", "t0", "towers", "cv", "bal", *_LISTS, *_TOWER})
     except (KeyError, TypeError, ValueError):
         return False
 

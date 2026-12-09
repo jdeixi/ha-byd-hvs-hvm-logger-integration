@@ -752,7 +752,7 @@ class ArchivImportView(_FileView):
     name = "api:byd_hvs_logger:archiv_import"
 
     async def get(self, request: web.Request) -> web.Response:
-        return await self._run(request, archiv_import.days)
+        return await self._run(request, archiv_import.days, tw=True)
 
     async def post(self, request: web.Request) -> web.Response:
         try:
@@ -762,7 +762,7 @@ class ArchivImportView(_FileView):
             return self._error("format")
         return await self._run(request, func, arg)
 
-    async def _run(self, request: web.Request, func, *args) -> web.Response:
+    async def _run(self, request: web.Request, func, *args, tw: bool = False) -> web.Response:
         if not request["hass_user"].is_admin:
             raise Unauthorized
         entry = next((e for e in self.hass.config_entries.async_entries(DOMAIN) if e.state is ConfigEntryState.LOADED), None)
@@ -777,7 +777,8 @@ class ArchivImportView(_FileView):
             return self.json_message(str(err), 500)
         if args and days:
             await entry.runtime_data.health.async_refresh()
-        return self.json({"days": days})
+        # „tw“: Ladestand und Link-Spannung je Turm werden angenommen (ab 1.1.0) – ältere Fassungen lehnten den Tag ab
+        return self.json({"days": days, "tw": archiv_import.TW} if tw else {"days": days})
 
     def _error(self, key: str) -> web.Response:
         de = str(self.hass.config.language or "").startswith("de")

@@ -62,6 +62,10 @@ BMS-Log-Datenbank und, wenn du ihn einträgst, in den Ordner für die Tageslogs.
   die Zeit aus, läuft er kurz nach dem Start. Je Lauf werden fehlende Tage der letzten 9 Tage geschrieben und Kennzahlen
   älterer Tage bis zu 25 s nachgerechnet. Die HA-Datenbank wird nur gelesen. Eine Sperrdatei im Archivordner
   (`.akku_archiv.lock`) sorgt dafür, dass Integration und Skript (ab 1.4.0) nie gleichzeitig schreiben.
+- **Mehrere Türme (ab 1.1.0):** Das Archiv hat dann auch den Ladestand und die Link-Spannung je Turm (aus
+  `tower_<t>_soc_diagnosis` und `tower_<t>_output_voltage` von byd_hvs). Die Karte Akku-Zellen zeigt damit beim Abspielen
+  auch älterer Tage je Turm eine Ladestand-Linie und „getrennt“. Das gilt für Tage, die ab 1.1.0 geschrieben werden;
+  schon archivierte Tage bleiben, wie sie sind. Mit einem Turm ändert sich nichts (dieselben Dateien Byte für Byte).
 - **Datenbank (ab 1.0.0):** Die Integration liest über den Recorder von Home Assistant – nur lesend, über dessen eigene
   Verbindung und im Datenbank-Thread des Recorders, so wie es Home Assistant für Integrationen vorsieht. Darum geht es mit
   SQLite, MariaDB/MySQL und PostgreSQL, ohne Passwort und ohne eigenen Treiber; die Datei der Datenbank öffnet sie nie
@@ -78,6 +82,8 @@ BMS-Log-Datenbank und, wenn du ihn einträgst, in den Ordner für die Tageslogs.
 
 Die Karte **Daten-Import** des Kartenpakets (ab 1.19.0) rechnet die Tageslogs des „BYD-Logger mit Ladeleistungsbegrenzung“ im
 Browser um und schickt die Tage an die Integration (nur mit Administrator-Konto). Vorhandene Tage werden nie überschrieben.
+Bei mehreren Türmen schickt die Karte ab 0.3.0 (Paket 1.41.0) auch Ladestand und Link-Spannung je Turm mit – aber nur an
+die Integration ab 1.1.0; ältere bekommen die Tage ohne diese Werte.
 Beim Rückgängigmachen verschwinden nur Tage, die allein aus dem Logger stammen. Die Kennzahlen für „Verlauf & Bericht“ rechnet
 der nächtliche Lauf nach (bis zu 25 s je Nacht, bei vielen Tagen also über mehrere Nächte).
 

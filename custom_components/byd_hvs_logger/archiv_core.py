@@ -42,7 +42,7 @@ def _sleep(seconds):
     if STOP.wait(seconds):
         raise SystemExit("abgebrochen (Integration entladen oder Home Assistant fährt herunter)")
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 DEFAULT_OUT, DEFAULT_DB = "/config/byd_hvs_logger/archiv", "/config/home-assistant_v2.db"
 LOCK = ".akku_archiv.lock"      # Sperrdatei im Archivordner (Skript und Begleit-Integration)
 LOCK_MAX_S = 3600               # ältere Sperrdatei gilt als Rest eines abgebrochenen Laufs
@@ -544,6 +544,9 @@ def build(con, d, layout, prefix):
     oth = {k: [(ts, num(s)) for ts, s, _ in rows(con, f"sensor.{prefix}_{name}", a, b)]
            for k, name in (("soc", "state_of_charge"), ("p", "power"), ("u", "battery_voltage"), ("tmin", "min_temperature"), ("tmax", "max_temperature"))}
     bals = [[(ts, s) for ts, s, _ in rows(con, f"sensor.{prefix}_tower_{m['t']}_balancing_status", a, b)] for m in meta]
+    # ab 1.8.0, nur bei mehreren Türmen: Ladestand und Link-Spannung je Turm (Kurven und „getrennt“ beim Abspielen)
+    tws = {k: [[(ts, num(s)) for ts, s, _ in rows(con, f"sensor.{prefix}_tower_{m['t']}_{name}", a, b)] for m in meta]
+           for k, name in (("ts", "soc_diagnosis"), ("ul", "output_voltage"))} if len(meta) > 1 else {}
     # alle Abfragen (Zeitpunkte von Modul 1) → Kennzahlen; Zeitfenster → Momentaufnahme
     ptr = [[0] for _ in mods]
     W, stats = {}, {"sp": 0, "lo": 1e9, "sw": 0}
@@ -570,6 +573,7 @@ def build(con, d, layout, prefix):
         return None
     optr = {k: [0] for k in oth}
     bptr = [[0] for _ in bals]
+    tptr = {k: [[0] for _ in v] for k, v in tws.items()}
     out = []
     for k in sorted(W):
         t, cells, lo = W[k]
@@ -578,7 +582,10 @@ def build(con, d, layout, prefix):
         for i, ser in enumerate(bals):
             v = step_at(ser, t + 30, bptr[i])
             bl.append(v.lower() if hexok(v) else "")
-        out.append({"t": t, "cells": cells, "lo": lo, **g, "bal": bl})
+        x = {"t": t, "cells": cells, "lo": lo, **g, "bal": bl}
+        for k, sers in tws.items():
+            x[k] = [step_at(ser, t + 30, tptr[k][i]) for i, ser in enumerate(sers)]
+        out.append(x)
     socs = [x["soc"] for x in out if x["soc"] is not None]
     return out, stats, socs, meta
 
@@ -612,6 +619,7 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
             if t < first - STEP:
                 x = {k: old[k][i] for k in ("soc", "p", "u", "tmin", "tmax", "lo", "cv", "bal")}
                 x["t"] = t
+                x["tw"] = {k: old[k][i] for k in ("ts", "ul") if isinstance(old.get(k), list) and i < len(old[k])}
                 if legacy and x["bal"]:
                     x["bal"] = bal_flip(x["bal"])
                 keep.append(x)
@@ -619,11 +627,16 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
             src = ["logger", "ha"]
     t0 = int(keep[0]["t"] if keep else first)
     o["t0"] = t0
+    tw = {"ts": [], "ul": []}  # je Zeile die Werte aller Türme (Ladestand %, Link-Spannung ×10 V) oder None
     for x in keep:
         o["dt"].append(int(x["t"]) - t0)
         for k in ("soc", "p", "u", "tmin", "tmax", "lo", "cv", "bal"):
             o[k].append(x[k])
+        for k in tw:
+            tw[k].append(x["tw"].get(k))
     for x in samples:
+        tw["ts"].append([round(v, 1) if v is not None else None for v in x["ts"]] if x.get("ts") else None)
+        tw["ul"].append([int(round(v * 10)) if v is not None else None for v in x["ul"]] if x.get("ul") else None)
         o["dt"].append(int(x["t"]) - t0)
         o["soc"].append(round(x["soc"], 1) if x["soc"] is not None else None)
         o["p"].append(int(round(x["p"])) if x["p"] is not None else None)
@@ -631,6 +644,11 @@ def write_day(out_dir, d, samples, stats, socs, meta, idx, ch=None, ek=None):
         o["tmin"].append(x["tmin"]); o["tmax"].append(x["tmax"])
         o["lo"].append(int(round(x["lo"]))); o["cv"].append(enc(x["cells"]))
         o["bal"].append("|".join(x["bal"]) if multi else x["bal"][0])
+    # nur bei mehreren Türmen und nur, wenn es überhaupt einen Wert gibt (ein Turm: Datei wie bisher)
+    if multi:
+        for k, lst in tw.items():
+            if any(v is not None for r in lst if r for v in r):
+                o[k] = [r if r and len(r) == len(meta) else [None] * len(meta) for r in lst]
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(o, fh, separators=(",", ":"))
