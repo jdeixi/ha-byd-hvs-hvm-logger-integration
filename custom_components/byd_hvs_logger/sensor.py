@@ -323,4 +323,9 @@ class ModuleLagSensor(SensorEntity):
                                     "zellen": t["letzte_messung"]["zellen"]} for t in tw],
                 "strom_max_a": modul_soc.STROM_MAX_A, "stufen_mv": list(modul_soc.STUFEN),
                 "letzter_lauf": ms.letzter_lauf.isoformat() if ms and ms.letzter_lauf else None,
-                "fehler": ms.fehler if ms else None}
+                "fehler": ms.fehler if ms else None,
+                # ab 1.3.1: Turmnummer je Listenplatz (fehlt einem Turm das Ergebnis, rutschen die übrigen nach vorn),
+                # ob gerade gerechnet wird und warum ein Turm kein Ergebnis hat – die Karte zeigt sonst gar nichts
+                "tuerme": [t["turm"] for t in tw], "rechnet": bool(ms and ms.rechnet),
+                "ohne_ergebnis": dict((ms.info.get("ohne") or {}) if ms else {}),
+                "hinweis": "keine_module" if ms and ms.info.get("tuerme") == [] else None}

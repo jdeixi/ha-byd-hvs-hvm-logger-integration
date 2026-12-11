@@ -757,6 +757,8 @@ class ModulSoc(_Listeners):
         self.data: dict | None = None  # modul_soc.ergebnis
         self.letzter_lauf: datetime | None = None
         self.fehler: str | None = None
+        self.rechnet = False  # ab 1.3.1: ein Lauf liest gerade (die Karte zeigt „rechnet …“ statt nichts)
+        self.info: dict = {}  # ab 1.3.1: modul_soc.lauf(info=…) des letzten erfolgreichen Laufs, nur im Speicher
         self._lock = asyncio.Lock()
         self._unsub = None
         self._unsub_start = None
@@ -797,32 +799,39 @@ class ModulSoc(_Listeners):
 
     async def async_run(self) -> None:
         async with self._lock:
-            con = recorder_lesen.fuer_recorder(self.hass, self._stop)(None)
+            info: dict = {}
+            self.rechnet = True
+            self._notify()
             try:
-                z = await self.hass.async_add_executor_job(
-                    modul_soc.lauf, con, BYD_PREFIX, copy.deepcopy(self.zustand), time.time(), self._stop)
-            except recorder_lesen.LeseFehler as err:
-                if self._stop.is_set():  # entladen oder HA fährt herunter: nichts speichern – der neue Eintrag rechnet selbst
-                    return
-                self.fehler = str(err)
-                _LOGGER.warning("Rückstand je Modul: Recorder nicht lesbar (%s)", err)
-            except Exception as err:  # noqa: BLE001 – experimentell: darf Archiv, BMS-Log und Sensoren nie stören
-                self.fehler = f"{type(err).__name__}: {err}"
-                _LOGGER.warning("Rückstand je Modul: Rechnung fehlgeschlagen", exc_info=True)
-            else:
-                if self._stop.is_set():  # mitten im Lauf abgebrochen: Teilstand verwerfen
-                    return
-                self.zustand, self.fehler = z, None
-            self.letzter_lauf = dt_util.utcnow()
-            await self._store.async_save({"zustand": self.zustand, "letzter_lauf": self.letzter_lauf.isoformat()})
-            self.data = modul_soc.ergebnis(self.zustand, time.time())
+                con = recorder_lesen.fuer_recorder(self.hass, self._stop)(None)
+                try:
+                    z = await self.hass.async_add_executor_job(
+                        modul_soc.lauf, con, BYD_PREFIX, copy.deepcopy(self.zustand), time.time(), self._stop, info)
+                except recorder_lesen.LeseFehler as err:
+                    if self._stop.is_set():  # entladen oder HA fährt herunter: nichts speichern – der neue Eintrag rechnet selbst
+                        return
+                    self.fehler = str(err)
+                    _LOGGER.warning("Rückstand je Modul: Recorder nicht lesbar (%s)", err)
+                except Exception as err:  # noqa: BLE001 – experimentell: darf Archiv, BMS-Log und Sensoren nie stören
+                    self.fehler = f"{type(err).__name__}: {err}"
+                    _LOGGER.warning("Rückstand je Modul: Rechnung fehlgeschlagen", exc_info=True)
+                else:
+                    if self._stop.is_set():  # mitten im Lauf abgebrochen: Teilstand verwerfen
+                        return
+                    self.zustand, self.fehler, self.info = z, None, info
+                self.letzter_lauf = dt_util.utcnow()
+                await self._store.async_save({"zustand": self.zustand, "letzter_lauf": self.letzter_lauf.isoformat()})
+                self.data = modul_soc.ergebnis(self.zustand, time.time())
+            finally:
+                self.rechnet = False
             self._notify()
 
     def diagnose(self) -> dict:
         """Für die Diagnose: nur Status und Anzahlen, keine Messwerte."""
         d = self.data or {}
         return {"sensor_aktiv": self.aktiv(), "letzter_lauf": self.letzter_lauf.isoformat() if self.letzter_lauf else None,
-                "fehler": self.fehler,
+                "fehler": self.fehler, "rechnet": self.rechnet, "tuerme_gefunden": self.info.get("tuerme"),
+                "ohne_ergebnis": self.info.get("ohne"),
                 "tuerme": [{"module": len(t["module"]), "status": [m["status"] for m in t["module"]],
                             "spruenge": t["spruenge"], "r_bereit": t["r_bereit"], "grund": t["grund"], "skip": t["skip"],
                             "messungen": len((self.zustand or {}).get("towers", {}).get(str(t["turm"]), {}).get("messungen", []))}

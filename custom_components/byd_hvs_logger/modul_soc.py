@@ -437,10 +437,17 @@ def gueltig(zustand) -> bool:
     return True
 
 
-def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None) -> dict:
-    """Alles seit dem letzten Lauf nachholen (beim ersten Mal RUECKBLICK_S zurück, erst lernen, dann messen)."""
+def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: dict | None = None) -> dict:
+    """Alles seit dem letzten Lauf nachholen (beim ersten Mal RUECKBLICK_S zurück, erst lernen, dann messen).
+
+    ``info`` (ab 1.3.1, nicht im Store): gefundene Türme (``tuerme``) und je übersprungenem Turm der Grund (``ohne``:
+    ``keine_zellen`` = mindestens ein Modul ohne Zellwerte in der letzten Stunde) – damit die Karte „kein Ergebnis“
+    begründen kann, statt nichts zu zeigen."""
     z = zustand if gueltig(zustand) else neu()
     layout = ac.discover(con, prefix)
+    if info is not None:
+        info.clear()
+        info["tuerme"], info["ohne"] = sorted(layout), {}
     ende = jetzt - 2 * BUENDEL_S
     for t, eids in layout.items():
         if stop is not None and stop.is_set():
@@ -452,6 +459,8 @@ def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None) -> dic
                 strom = f"sensor.{prefix}_current"
         per = _per_modul(con, eids, ende)
         if not per:
+            if info is not None:
+                info["ohne"][key] = "keine_zellen"
             continue
         tz = z["towers"].get(key)
         if not isinstance(tz, dict) or tz.get("layout") != per:

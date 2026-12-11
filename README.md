@@ -263,8 +263,13 @@ Wechselrichters sind genauer.
   Attribute je Turm und Modul: `rueckstand_ah`, `spanne_ah`, `status` (`lernt`, `wartet`, `gemessen`, `gerechnet`,
   `zu_alt`, `unbekannt`), `messwert_ah`, `gemessen_am`; je Turm `ah_zelle`, `widerstand_spruenge`,
   `widerstand_bereit`, `widerstand_modul_mohm` (Median je Modul gegen den Turm), `grund` (`strom`, `zellen`, `r`:
-  warum die letzte Ladung nicht gemessen wurde), `uebersprungen`, `letzte_messung`. Die Karte Akku-Zellen zeigt
-  „Rückstand ‹exp.› 1,0 Ah ±0,5“, „gleichauf“ (innerhalb der Spanne) oder den Status im Modulkasten.
+  warum die letzte Ladung nicht gemessen wurde), `uebersprungen`, `letzte_messung`. Ab 1.3.1: `tuerme` (Turmnummer je
+  Listenplatz – fehlt einem Turm das Ergebnis, rutschen die übrigen nach vorn), `rechnet` (ein Lauf liest gerade),
+  `ohne_ergebnis` (je ausgelassenem Turm der Grund, z. B. `keine_zellen`: ein Modul ohne Zellwerte in der letzten
+  Stunde) und `hinweis` (`keine_module`: keine Modul-Sensoren im Recorder); dazu wie bisher `letzter_lauf` (leer =
+  erster Lauf steht aus, etwa 3 Minuten nach dem Einschalten) und `fehler`. Die Karte Akku-Zellen zeigt
+  „Rückstand ‹exp.› 1,0 Ah ±0,5“, „gleichauf“ (innerhalb der Spanne) oder den Status im Modulkasten – ab Akku-Zellen
+  0.39.1 ohne Ergebnis „noch offen“, „rechnet …“, „Fehler“ oder „keine Daten“ mit dem Grund im Tooltip.
 
 Die ersten beiden und „Ausgleich aufgeholt“ liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (nachts geschrieben; ältere Tage
 werden nachgerechnet), den dritten aus der Zusammenfassung des BMS-Logs.
@@ -422,7 +427,12 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   sensor is enabled**; the first run reads back as far as the recorder keeps data (at most 10 days). State in
   `.storage/byd_hvs_logger.modul_soc`. Attributes per tower and module: `rueckstand_ah`, `spanne_ah`, `status`,
   `messwert_ah`, `gemessen_am`, plus per tower the learned resistance (`widerstand_spruenge`, `widerstand_bereit`,
-  `widerstand_modul_mohm`) and why the last charge was not measured (`grund`).
+  `widerstand_modul_mohm`) and why the last charge was not measured (`grund`). From 1.3.1: `tuerme` (tower number for
+  each list position – if a tower has no result, the others move up), `rechnet` (a run is reading right now),
+  `ohne_ergebnis` (reason per skipped tower, e.g. `keine_zellen`: a module without cell values in the last hour) and
+  `hinweis` (`keine_module`: no module sensors in the recorder); `letzter_lauf` empty = the first run is still due
+  (about 3 minutes after enabling). From Battery cells 0.39.1 the card shows "pending", "computing …", "error" or
+  "no data" with the reason in the tooltip instead of nothing.
 - **Daily archive** (from 0.4.0) – the integration **writes the archive itself**: every night from 00:20 the previous
   day from the HA database (read only), after a restart missing days of the last 9 days – no script, YAML
   or restart needed. From 1.0.0 it reads through Home Assistant's recorder (its own connection, in the recorder's
