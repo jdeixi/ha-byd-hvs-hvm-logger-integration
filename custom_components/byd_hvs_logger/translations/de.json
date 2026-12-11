@@ -128,6 +128,9 @@
       "nutzbare_kapazitaet": {
         "name": "Nutzbare Kapazität"
       },
+      "ausgleich_aufgeholt": {
+        "name": "Ausgleich aufgeholt (experimentell)"
+      },
       "soc_sprung_unten": {
         "name": "SOC-Sprung unten"
       },

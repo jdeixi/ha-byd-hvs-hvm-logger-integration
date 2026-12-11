@@ -16,7 +16,7 @@ Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https:
 | **Tagesarchiv** für „Tag abspielen“ | **schreibt das Archiv selbst** (ab 0.4.0): jede Nacht ab 00:20 den Vortag aus der HA-Datenbank, nach einem Neustart fehlende Tage der letzten 9 Tage – ohne Skript, YAML und Neustart. Knopf „Tagesarchiv jetzt schreiben“, Sensor **„Tagesarchiv“** (neuester Tag). Liefert die Tage aus `/config/byd_hvs_logger/archiv/` an die Karte – **nur mit Anmeldung**. Wer den Paketteil archiv (Skript) weiter nutzen will, stellt „Tagesarchiv schreiben durch“ auf „Skript“. |
 | **Tageslogs** im Format des BYD-Loggers (ab 0.7.0, optional) | derselbe Nachtlauf schreibt den Vortag zusätzlich mit **jeder Abfrage** (etwa alle 20 s) als `JJJJMMTT_BATT.log`, `…_BYD_BMS1.log`, `…_BYD_BMS1_SEC.log` und `…_BYD_BMS1_HA.log` in einen Ordner deiner Wahl, z. B. eine eingebundene Freigabe. So bleibt der feine Verlauf, den HA nach etwa 10 Tagen löscht. Knopf „Tageslogs von heute schreiben“. Standard: aus. |
 | **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; die Adresse des Akkus steht ab 0.9.0 in den eigenen Einstellungen, byd_hvs liefert den Vorschlag) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Ab 0.10.2: Schlägt ein Lesen fehl (Akku nicht erreichbar), versucht sie es **einmal nach 30 min** wieder, danach gilt der gewählte Abstand. Während des Lesens zeigt die Karte (ab Akku-Zellen 0.29.2) „Lesevorgang läuft seit …“ (Attribut `liest_gerade` des Sensors). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
-| **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. |
+| **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. Ab 1.2.0 dazu **„Ausgleich aufgeholt (experimentell)“** (Ah je Modul aus den Ausgleichsminuten, für die Karte Akku-Zellen; standardmäßig deaktiviert, ohne Langzeitstatistik). |
 | **Kennzahl-Sensoren** (ab 0.9.0) | vier Sensoren über alle Zellen: **Zellen-Spreizung**, **Abweichung der schwächsten Zelle**, **tiefste** und **höchste Zellspannung** – unter den festen Entitäts-IDs, die Karten und Blueprints des Pakets erwarten (`sensor.akku_zellen_spreizung` …). Das YAML-Paket `byd_akku_zellen.yaml` und die vier Template-Helfer braucht es damit nicht mehr. Wer sie schon hat, behält sie: Die Integration legt nichts doppelt an. |
 | **Sagt, was fehlt** (ab 0.8.0) | Hinweise unter **Einstellungen → Reparaturen**, wenn byd_hvs nicht eingerichtet ist, die Modul-Sensoren fehlen, der Balancing-Sensor deaktiviert ist oder (ab 0.9.0) die Adresse des Akkus fehlt bzw. Kennzahl-Sensoren verwaist sind oder (ab 1.0.1) die byd_hvs-Sensoren für Türme oder Module deaktiviert sind – jeweils mit dem Weg zur Lösung. Dieselbe Prüfung steht im Einrichtungsdialog und unter „Konfigurieren“. Dazu eine **Diagnose zum Herunterladen** für Forum oder GitHub, ohne persönliche Daten. Die Integration ändert dabei nichts. |
 
@@ -234,8 +234,20 @@ Wechselrichters sind genauer.
 - **„SOC-Sprung unten“** (Prozentpunkte): Beim Erreichen von „leer“ zeigte das BMS zuletzt noch so viel und setzte
   dann auf 1 % – ein großer Sprung heißt, das BMS rechnet mit mehr Energie, als die schwächste Zelle hergibt.
   Attribute: `zeit`, `soc_vorher`, `ziel`, `umin_mv`, `mittel_letzte_5`, `oben_punkte`.
+- **„Ausgleich aufgeholt (experimentell)“** (Ah, ab 1.2.0, **standardmäßig aus**): Einschalten: Einstellungen →
+  Geräte & Dienste → BYD HVS/HVM Logger → Entitäten → „Ausgleich aufgeholt (experimentell)“ anklicken → ⚙ →
+  **Aktivieren** (HA lädt die Integration nach 30 Sekunden neu, dann hat er Werte). Wie viel jedes Modul in 30 Tagen gegenüber dem Median seines Turms durch den
+  Ausgleich (Balancing) aufgeholt hat. Gerechnet aus den Ausgleichsminuten je Zelle im Tagesarchiv: je Tag Turm-Median
+  minus Minuten des Moduls, mal Ausgleichsstrom (66 mA, gemessen an einer HVS, ±15 %; bei HVM nicht gemessen).
+  + = aufgeholt (die anderen Module wurden mehr ausgeglichen), − = mehr ausgeglichen als der Median. Das ist **keine
+  Messung**: Wo ein Modul steht, sagt es nicht – nur, ob und wie viel der Ausgleich es verschiebt. Zustand: das Modul
+  mit dem größten Wert. Attribute: `turm`, `modul`, `bis` (neuester Tag), `strom_ma`, `module_ah_7`, `module_ah_30`,
+  `module_ah_90` (alle Module, 7/30/90 Kalendertage), `tage_7`/`tage_30`/`tage_90` (gezählte Tage je Turm),
+  `tage_unvollstaendig_30` (nicht gezählt: Turm mit anderer Modulzahl, oder ein importierter Logger-Tag, an dem nur das
+  letzte Modul 0 Minuten hat – ältere Logger-Dateien hatten zu kurze Ausgleichswerte). Die Karte Akku-Zellen zeigt
+  den Wert im Modulkasten, solange der Sensor aktiviert ist.
 
-Die ersten beiden liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (nachts geschrieben; ältere Tage
+Die ersten beiden und „Ausgleich aufgeholt“ liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (nachts geschrieben; ältere Tage
 werden nachgerechnet), den dritten aus der Zusammenfassung des BMS-Logs.
 
 ## Kennzahl-Sensoren (ab 0.9.0)
@@ -370,7 +382,14 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   −20 mV), **"Usable capacity"** (kWh: latest measured energy from full to empty – the lowest cell at ≈ 2.85 V, the
   highest at ≈ 3.65 V – with the share of the nominal capacity) from the daily archive,
   and **"SOC jump at empty"** (percentage points the BMS was off when the battery became empty) from the BMS log. The
-  blueprint `byd_akku_fruehwarnung.yaml` of the card package uses them.
+  blueprint `byd_akku_fruehwarnung.yaml` of the card package uses them. From 1.2.0 also **"Balancing caught up (experimental)"** (Ah, **off by default** – enable it: Settings →
+  Devices & services → BYD HVS/HVM Logger → Entities → click "Balancing caught up (experimental)" → ⚙ → **Enable**;
+  HA reloads the integration after 30 seconds):
+  how much each module caught up with its tower's median through balancing in 30 days – per day the tower median of
+  the balancing minutes per cell minus the module's minutes, times the balancing current (66 mA, measured on an HVS,
+  ±15 %; not measured on HVM); + = caught up, − = balanced more than the median. **Not a measurement** – it does not
+  say where a module stands, only how much balancing moves it. Attributes per module for 7/30/90 days
+  (`module_ah_7`, `module_ah_30`, `module_ah_90`); the Battery cells card shows it in the module box.
 - **Daily archive** (from 0.4.0) – the integration **writes the archive itself**: every night from 00:20 the previous
   day from the HA database (read only), after a restart missing days of the last 9 days – no script, YAML
   or restart needed. From 1.0.0 it reads through Home Assistant's recorder (its own connection, in the recorder's

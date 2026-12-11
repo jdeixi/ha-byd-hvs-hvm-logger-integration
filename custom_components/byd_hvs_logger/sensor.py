@@ -1,5 +1,6 @@
 """Sensoren „BMS-Log nächster Lesevorgang“, „BMS-Log zuletzt angestoßen“, „letzte Kalibrierung (BMS)“, „Tagesarchiv“
-und die Frühwarnung: „Schwächstes Modul“, „Nutzbare Kapazität“ (Tagesarchiv) und „SOC-Sprung unten“ (BMS-Log).
+und die Frühwarnung: „Schwächstes Modul“, „Nutzbare Kapazität“ (Tagesarchiv) und „SOC-Sprung unten“ (BMS-Log); ab 1.2.0
+„Ausgleich aufgeholt“ (Tagesarchiv).
 Ab 0.9.0 dazu die vier Kennzahl-Sensoren über alle Zellen – die legt kennzahlen.py an, und nur wo die ID frei ist."""
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ from .entity import device_info
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     async_add_entities([BmsTimeSensor(entry, "bmslog_naechster"), BmsTimeSensor(entry, "bmslog_zuletzt"), BmsCalibrationSensor(entry),
-                        WeakestModuleSensor(entry), CapacitySensor(entry), SocJumpSensor(entry), ArchivSensor(entry)])
+                        WeakestModuleSensor(entry), CapacitySensor(entry), BalancingGainSensor(entry), SocJumpSensor(entry),
+                        ArchivSensor(entry)])
     if entry.runtime_data.kennzahlen is not None:
         entry.runtime_data.kennzahlen.async_setup_sensors(async_add_entities)
 
@@ -154,6 +156,36 @@ class CapacitySensor(_HealthSensor):
         out["nenn_kwh"] = nom
         out["anteil_nenn_prozent"] = round(100 * c["value"] / nom) if nom and c.get("value") else None
         return out
+
+
+class BalancingGainSensor(_HealthSensor):
+    """Ausgleich aufgeholt (ab 1.2.0): wie viel ein Modul in 30 Tagen gegenüber dem Median seines Turms durch den
+    Ausgleich aufgeholt hat, gerechnet aus den Ausgleichsminuten im Tagesarchiv × Ausgleichsstrom (keine Messung).
+    Zustand: das Modul mit dem größten Wert; je Modul und Zeitraum (7/30/90 Tage) in den Attributen – die Karte
+    Akku-Zellen zeigt das im Modulkasten. + = aufgeholt, − = mehr ausgeglichen als der Median.
+    Experimentell und darum standardmäßig deaktiviert: Erst wer ihn in HA aktiviert, bekommt Werte und die Zeile in der
+    Karte."""
+
+    _attr_native_unit_of_measurement = "Ah"
+    _attr_suggested_display_precision = 2
+    _attr_icon = "mdi:scale-unbalanced"
+    _attr_entity_registry_enabled_default = False  # experimentell: nur, wer den Sensor bewusst aktiviert
+    # keine Langzeitstatistik: der Zustand springt zwischen Modulen, und nach dem Abschalten bliebe sie stehen
+    _attr_state_class = None
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "ausgleich_aufgeholt")
+
+    @property
+    def native_value(self) -> float | None:
+        b = self._entry.runtime_data.health.balancing
+        return b["value"] if b else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        b = self._entry.runtime_data.health.balancing or {}
+        return {k: b.get(k) for k in ("turm", "modul", "bis", "strom_ma", "module_ah_7", "module_ah_30", "module_ah_90",
+                                       "tage_7", "tage_30", "tage_90", "tage_unvollstaendig_30")}
 
 
 class SocJumpSensor(SensorEntity):

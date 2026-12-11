@@ -128,6 +128,9 @@
       "nutzbare_kapazitaet": {
         "name": "Usable capacity"
       },
+      "ausgleich_aufgeholt": {
+        "name": "Balancing caught up (experimental)"
+      },
       "soc_sprung_unten": {
         "name": "SOC jump at empty"
       },

@@ -24,6 +24,8 @@ Sie macht sechs Dinge, die eine Karte allein nicht sauber kann:
    Knopf „BMS-Log jetzt lesen“, Sensoren „nächster Lesevorgang“ und „letzte Kalibrierung“ (wie der Sensor des Pakets).
 4. **Frühwarnung** (ab 0.3.0): Sensoren „Schwächstes Modul“ und „Nutzbare Kapazität“ aus dem Tagesarchiv (index.json,
    siehe health.py) und „SOC-Sprung unten“ aus dem BMS-Log – für den Blueprint byd_akku_fruehwarnung.yaml des Pakets.
+   Ab 1.2.0 dazu „Ausgleich aufgeholt“: je Modul, wie viel der Ausgleich es gegenüber dem Median seines Turms
+   verschoben hat (Ausgleichsminuten im Tagesarchiv × Ausgleichsstrom, 7/30/90 Tage) – für die Karte Akku-Zellen.
 
 5. **Sagen, was fehlt** (ab 0.8.0): Hinweise unter Einstellungen → Reparaturen (hinweise.py), dieselbe Prüfung im
    Einrichtungsdialog und in „Konfigurieren“ (pruefung.py) und eine Diagnose zum Herunterladen ohne persönliche
@@ -671,6 +673,7 @@ class Health(_Listeners):
         self.path = str(data_dir / ARCHIV_DIR / "index.json")
         self.weakest: dict | None = None
         self.capacity: dict | None = None
+        self.balancing: dict | None = None  # ab 1.2.0: Ausgleich aufgeholt je Modul (health.balancing_gain)
         self.info: dict | None = None  # Stand des Archivs: tage, neuester_tag, geaendert (Sensor „Tagesarchiv“)
         self._mtime: float | None = None
         self._unsub = None
@@ -695,21 +698,27 @@ class Health(_Listeners):
         info = {"tage": len(days), "neuester_tag": days[-1]["day"] if days else None, "geaendert": mtime,
                 "tage_zaehler": sum(1 for e in days if e.get("es") == "wr")}
         try:
-            return mtime, health.weakest_module(days), health.capacity(days), info
+            weakest, cap = health.weakest_module(days), health.capacity(days)
         except Exception:  # noqa: BLE001 – ein unerwarteter Index darf die Integration nicht stören
             _LOGGER.warning("Tagesarchiv %s: Kennzahlen für die Frühwarnung nicht auswertbar", self.path, exc_info=True)
-            return mtime, None, None, info
+            weakest, cap = None, None
+        try:
+            bal = health.balancing_gain(days)
+        except Exception:  # noqa: BLE001 – wie oben, getrennt: die Frühwarnung bleibt, auch wenn das hier scheitert
+            _LOGGER.warning("Tagesarchiv %s: Ausgleich je Modul nicht auswertbar", self.path, exc_info=True)
+            bal = None
+        return mtime, weakest, cap, bal, info
 
     async def async_refresh(self, _now=None) -> None:
         r = await self.hass.async_add_executor_job(self._read)
         if r is None:
             return
         if r == "fehlt":
-            if self._mtime is None and self.weakest is None and self.capacity is None and self.info is None:
+            if self._mtime is None and self.weakest is None and self.capacity is None and self.balancing is None and self.info is None:
                 return
-            self._mtime, self.weakest, self.capacity, self.info = None, None, None, None
+            self._mtime, self.weakest, self.capacity, self.balancing, self.info = None, None, None, None, None
         else:
-            self._mtime, self.weakest, self.capacity, self.info = r
+            self._mtime, self.weakest, self.capacity, self.balancing, self.info = r
         self._notify()
 
     @callback
