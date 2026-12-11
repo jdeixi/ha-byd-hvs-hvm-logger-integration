@@ -29,7 +29,10 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
    **Hinzufügen** → „BYD HVS/HVM Logger“ in der Liste öffnen → **Installieren**. Der Marketplace verlangt dafür einmal die
    Verbindung mit einem GitHub-Konto. Ein Neustart ist dabei nicht nötig; erscheint die Integration im nächsten Schritt
    nicht, Home Assistant einmal neu starten. Vor Home Assistant 2026.11: HACS → ⋮ → **Benutzerdefinierte Repositories** →
-   dieselbe Adresse, Typ **Integration** → herunterladen → Home Assistant neu starten.
+   dieselbe Adresse, Typ **Integration** → herunterladen → Home Assistant neu starten. Ab 1.3.2 hängt an jedem Release
+   die Datei `byd_hvs_logger.zip`; Marketplace und HACS laden genau diese (daher die Download-Zahl). **Von Hand:** die
+   Zip aus dem Release in `/config/custom_components/byd_hvs_logger/` entpacken (die Dateien liegen in der Zip ganz
+   oben), dann Home Assistant neu starten.
 2. Einstellungen → Geräte & Dienste → **Integration hinzufügen** → „BYD HVS/HVM Logger“ → Abfrageintervall wählen
    (0 = aus). Es gibt nur eine Instanz. Mit einem Klick:
    [↗ Einrichtung starten](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger).
@@ -527,5 +530,7 @@ Install: Settings → Marketplace → **Add from link** → this URL → **Add**
 connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger" (if it is not offered
 there, restart Home Assistant once; one click:
 [↗ start setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)). Before Home
-Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. Requires Home Assistant 2024.11 or newer; from 1.0.0 the daily archive works
+Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. From 1.3.2 every
+release carries `byd_hvs_logger.zip`, which Marketplace and HACS download (hence the download count); by hand: unpack it
+into `/config/custom_components/byd_hvs_logger/` (the files sit at the top of the zip) and restart. Requires Home Assistant 2024.11 or newer; from 1.0.0 the daily archive works
 with any database Home Assistant uses (SQLite, MariaDB/MySQL, PostgreSQL; up to 0.11.0 SQLite only). License: MIT.

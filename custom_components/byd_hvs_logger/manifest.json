@@ -21,5 +21,5 @@
   "issue_tracker": "https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.3.1"
+  "version": "1.3.2"
 }
