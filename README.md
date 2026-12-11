@@ -16,7 +16,7 @@ Kleine Home-Assistant-Integration zu den Karten **[HA BYD HVS/HVM Logger](https:
 | **Tagesarchiv** für „Tag abspielen“ | **schreibt das Archiv selbst** (ab 0.4.0): jede Nacht ab 00:20 den Vortag aus der HA-Datenbank, nach einem Neustart fehlende Tage der letzten 9 Tage – ohne Skript, YAML und Neustart. Knopf „Tagesarchiv jetzt schreiben“, Sensor **„Tagesarchiv“** (neuester Tag). Liefert die Tage aus `/config/byd_hvs_logger/archiv/` an die Karte – **nur mit Anmeldung**. Wer den Paketteil archiv (Skript) weiter nutzen will, stellt „Tagesarchiv schreiben durch“ auf „Skript“. |
 | **Tageslogs** im Format des BYD-Loggers (ab 0.7.0, optional) | derselbe Nachtlauf schreibt den Vortag zusätzlich mit **jeder Abfrage** (etwa alle 20 s) als `JJJJMMTT_BATT.log`, `…_BYD_BMS1.log`, `…_BYD_BMS1_SEC.log` und `…_BYD_BMS1_HA.log` in einen Ordner deiner Wahl, z. B. eine eingebundene Freigabe. So bleibt der feine Verlauf, den HA nach etwa 10 Tagen löscht. Knopf „Tageslogs von heute schreiben“. Standard: aus. |
 | **BMS-Ereignislog** | **liest das Ereignislog selbst aus dem Akku** (ab 0.2.0; die Adresse des Akkus steht ab 0.9.0 in den eigenen Einstellungen, byd_hvs liefert den Vorschlag) im gewählten Abstand (Auswahl „BMS-Log lesen“: aus, 2, 3, 6, 12, 24 h; Standard 3 h; Knopf „BMS-Log jetzt lesen“), schreibt es in eine SQLite-Datenbank und liefert die Ereignisliste an das Fenster „BMS-Log“ der Karte – **nur mit Anmeldung**. Sensor **„BMS letzte Kalibrierung“** (letzte SOC-Feinkalibrierung laut BMS, mit Zusammenfassung als Attribute). Ab 0.10.2: Schlägt ein Lesen fehl (Akku nicht erreichbar), versucht sie es **einmal nach 30 min** wieder, danach gilt der gewählte Abstand. Während des Lesens zeigt die Karte (ab Akku-Zellen 0.29.2) „Lesevorgang läuft seit …“ (Attribut `liest_gerade` des Sensors). Wer den Paketteil bmslog (Skript) weiter nutzen will, stellt „BMS-Log lesen durch“ auf „Skript“. |
-| **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. Ab 1.2.0 dazu **„Ausgleich aufgeholt (experimentell)“** (Ah je Modul aus den Ausgleichsminuten, für die Karte Akku-Zellen; standardmäßig deaktiviert, ohne Langzeitstatistik). |
+| **Frühwarnung** (ab 0.3.0) | drei Sensoren: **„Schwächstes Modul“** (mV) und **„Nutzbare Kapazität“** (kWh) aus dem Tagesarchiv, **„SOC-Sprung unten“** (Prozentpunkte) aus dem BMS-Log – mit Langzeitstatistik in HA; der Blueprint `byd_akku_fruehwarnung.yaml` des Kartenpakets meldet sich damit. Ab 1.2.0 dazu **„Ausgleich aufgeholt (experimentell)“** (Ah je Modul aus den Ausgleichsminuten, für die Karte Akku-Zellen; standardmäßig deaktiviert, ohne Langzeitstatistik), ab 1.3.0 **„Rückstand je Modul (experimentell)“** (Ah je Modul, beim Laden gemessen; ebenso standardmäßig deaktiviert). |
 | **Kennzahl-Sensoren** (ab 0.9.0) | vier Sensoren über alle Zellen: **Zellen-Spreizung**, **Abweichung der schwächsten Zelle**, **tiefste** und **höchste Zellspannung** – unter den festen Entitäts-IDs, die Karten und Blueprints des Pakets erwarten (`sensor.akku_zellen_spreizung` …). Das YAML-Paket `byd_akku_zellen.yaml` und die vier Template-Helfer braucht es damit nicht mehr. Wer sie schon hat, behält sie: Die Integration legt nichts doppelt an. |
 | **Sagt, was fehlt** (ab 0.8.0) | Hinweise unter **Einstellungen → Reparaturen**, wenn byd_hvs nicht eingerichtet ist, die Modul-Sensoren fehlen, der Balancing-Sensor deaktiviert ist oder (ab 0.9.0) die Adresse des Akkus fehlt bzw. Kennzahl-Sensoren verwaist sind oder (ab 1.0.1) die byd_hvs-Sensoren für Türme oder Module deaktiviert sind – jeweils mit dem Weg zur Lösung. Dieselbe Prüfung steht im Einrichtungsdialog und unter „Konfigurieren“. Dazu eine **Diagnose zum Herunterladen** für Forum oder GitHub, ohne persönliche Daten. Die Integration ändert dabei nichts. |
 
@@ -246,6 +246,25 @@ Wechselrichters sind genauer.
   `tage_unvollstaendig_30` (nicht gezählt: Turm mit anderer Modulzahl, oder ein importierter Logger-Tag, an dem nur das
   letzte Modul 0 Minuten hat – ältere Logger-Dateien hatten zu kurze Ausgleichswerte). Die Karte Akku-Zellen zeigt
   den Wert im Modulkasten, solange der Sensor aktiviert ist.
+- **„Rückstand je Modul (experimentell)“** (Ah, ab 1.3.0, **standardmäßig aus**, Einschalten wie oben): wie viel
+  Ladung ein Modul weniger hat als der Median der Module seines Turms (+ = weniger geladen, − = mehr). **Gemessen**
+  beim Laden: Jede Zelle kreuzt bei etwa 60 % Ladestand eine kleine Stufe in der Spannung (3338/3343/3348 mV); wo die
+  Zellen eines Moduls sie später kreuzen als die übrigen, fehlt ihnen Ladung – der Abstand in Ah ist der Rückstand.
+  Vorher wird jede Zellspannung um Strom × Widerstand der Zelle berichtigt. Den **Widerstand je Zelle lernt die
+  Integration selbst** aus den Stromsprüngen (mindestens 2 A zwischen zwei Abfragen, Ladestand 30–90 %); erst ab 100
+  Sprüngen misst sie. Zwischen zwei Messungen rechnet sie mit den Ausgleichsminuten weiter, eine neue Messung wird mit
+  dem Stand gemittelt. Die **Spanne** (± Ah) wächst mit den Tagen seit der Messung; nach 6 Wochen ohne Messung gibt es
+  keine Zahl mehr, nach einer Lücke von über 2 Stunden in den Daten auch nicht (bis zur nächsten Messung). Gemessen wird
+  nur bis 6 A Ladestrom. **Geprüft ist das nur an einer HVS** beim Laden aus dem Netz mit weniger als 5 A im Winter; bei
+  HVM, stärkerem Strom oder im Sommer ist es ungeprüft. Gerechnet wird stündlich aus dem Recorder (SQLite, MariaDB,
+  PostgreSQL) und **nur, solange der Sensor aktiviert ist**; beim ersten Mal liest die Integration so weit zurück, wie
+  der Recorder Daten hält (höchstens 10 Tage). Der Stand liegt in `.storage/byd_hvs_logger.modul_soc`. Jeder Turm
+  rechnet für sich, mit seinem eigenen Strom (`sensor.byd_tower_<t>_current`). Zustand: der größte Rückstand.
+  Attribute je Turm und Modul: `rueckstand_ah`, `spanne_ah`, `status` (`lernt`, `wartet`, `gemessen`, `gerechnet`,
+  `zu_alt`, `unbekannt`), `messwert_ah`, `gemessen_am`; je Turm `ah_zelle`, `widerstand_spruenge`,
+  `widerstand_bereit`, `widerstand_modul_mohm` (Median je Modul gegen den Turm), `grund` (`strom`, `zellen`, `r`:
+  warum die letzte Ladung nicht gemessen wurde), `uebersprungen`, `letzte_messung`. Die Karte Akku-Zellen zeigt
+  „Rückstand ‹exp.› 1,0 Ah ±0,5“, „gleichauf“ (innerhalb der Spanne) oder den Status im Modulkasten.
 
 Die ersten beiden und „Ausgleich aufgeholt“ liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (nachts geschrieben; ältere Tage
 werden nachgerechnet), den dritten aus der Zusammenfassung des BMS-Logs.
@@ -390,6 +409,20 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   ±15 %; not measured on HVM); + = caught up, − = balanced more than the median. **Not a measurement** – it does not
   say where a module stands, only how much balancing moves it. Attributes per module for 7/30/90 days
   (`module_ah_7`, `module_ah_30`, `module_ah_90`); the Battery cells card shows it in the module box.
+  From 1.3.0 also **"Module lag (experimental)"** (Ah, **off by default**, enable it the same way): how much less
+  charge a module holds than the median of the modules in its tower (+ = less charged). **Measured** while charging:
+  every cell crosses a small voltage step at about 60 % (3338/3343/3348 mV); where a module's cells cross it later,
+  they hold less charge, and the distance in Ah is the lag. Each cell voltage is first corrected by current × the
+  cell's resistance, which the integration **learns by itself** from current steps (at least 2 A between two polls,
+  SOC 30–90 %; measuring starts after 100 steps). Between measurements it carries the value forward with the
+  balancing minutes; a new measurement is averaged with it. The **range** (± Ah) grows with the days since the
+  measurement; no number after 6 weeks without a measurement or after a data gap of more than 2 hours. Only charges
+  up to 6 A are measured. **Tested on one HVS only** (grid charging below 5 A in winter); untested on HVM, at
+  higher current or in summer. It runs hourly from the recorder (SQLite, MariaDB, PostgreSQL) and **only while the
+  sensor is enabled**; the first run reads back as far as the recorder keeps data (at most 10 days). State in
+  `.storage/byd_hvs_logger.modul_soc`. Attributes per tower and module: `rueckstand_ah`, `spanne_ah`, `status`,
+  `messwert_ah`, `gemessen_am`, plus per tower the learned resistance (`widerstand_spruenge`, `widerstand_bereit`,
+  `widerstand_modul_mohm`) and why the last charge was not measured (`grund`).
 - **Daily archive** (from 0.4.0) – the integration **writes the archive itself**: every night from 00:20 the previous
   day from the HA database (read only), after a restart missing days of the last 9 days – no script, YAML
   or restart needed. From 1.0.0 it reads through Home Assistant's recorder (its own connection, in the recorder's

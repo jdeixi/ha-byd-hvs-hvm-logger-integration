@@ -1,6 +1,6 @@
 """Sensoren „BMS-Log nächster Lesevorgang“, „BMS-Log zuletzt angestoßen“, „letzte Kalibrierung (BMS)“, „Tagesarchiv“
 und die Frühwarnung: „Schwächstes Modul“, „Nutzbare Kapazität“ (Tagesarchiv) und „SOC-Sprung unten“ (BMS-Log); ab 1.2.0
-„Ausgleich aufgeholt“ (Tagesarchiv).
+„Ausgleich aufgeholt“ (Tagesarchiv), ab 1.3.0 „Rückstand je Modul“ (Recorder, modul_soc).
 Ab 0.9.0 dazu die vier Kennzahl-Sensoren über alle Zellen – die legt kennzahlen.py an, und nur wo die ID frei ist."""
 
 from __future__ import annotations
@@ -16,13 +16,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
+from . import modul_soc
 from .entity import device_info
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     async_add_entities([BmsTimeSensor(entry, "bmslog_naechster"), BmsTimeSensor(entry, "bmslog_zuletzt"), BmsCalibrationSensor(entry),
                         WeakestModuleSensor(entry), CapacitySensor(entry), BalancingGainSensor(entry), SocJumpSensor(entry),
-                        ArchivSensor(entry)])
+                        ArchivSensor(entry), ModuleLagSensor(entry)])
     if entry.runtime_data.kennzahlen is not None:
         entry.runtime_data.kennzahlen.async_setup_sensors(async_add_entities)
 
@@ -258,3 +259,68 @@ class ArchivSensor(SensorEntity):
                 "energie_quelle": "wechselrichter" if a.energy else "bms", "energie_zaehler": list(a.energy) if a.energy else None,
                 "tage_energie_zaehler": info.get("tage_zaehler"),
                 "tageslogs_ordner": a.logs_dir, "tageslogs_heute": a.logs_today}
+
+
+class ModuleLagSensor(SensorEntity):
+    """Rückstand je Modul (ab 1.3.0, „A mit C“): wie viel Ladung ein Modul gegenüber dem Median der Module seines Turms
+    weniger hat (Ah, + = weniger geladen). Gemessen beim Laden an der Stufe um 3,34 V, dazwischen mit den
+    Ausgleichsminuten fortgeschrieben, mit Spanne. Den Widerstand je Zelle lernt die Integration selbst aus den
+    Stromsprüngen. Zustand: das Modul mit dem größten Rückstand; alles je Turm und Modul in den Attributen – die Karte
+    Akku-Zellen zeigt es im Modulkasten. Experimentell und darum ab Werk deaktiviert: Erst wer ihn aktiviert, startet das
+    Lernen (stündlich, aus dem Recorder)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "modul_rueckstand"
+    _attr_native_unit_of_measurement = "Ah"
+    _attr_suggested_display_precision = 2
+    _attr_icon = "mdi:battery-sync-outline"
+    _attr_entity_registry_enabled_default = False  # experimentell: nur, wer den Sensor bewusst aktiviert
+    _attr_state_class = None  # keine Langzeitstatistik: der Zustand springt zwischen Modulen
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_modul_rueckstand"
+        self._attr_device_info = device_info(entry)
+
+    async def async_added_to_hass(self) -> None:
+        ms = self._entry.runtime_data.modul_soc
+        if ms is not None:
+            self.async_on_remove(ms.add_listener(self.async_write_ha_state))
+
+    def _data(self) -> list[dict]:
+        ms = self._entry.runtime_data.modul_soc
+        return ((ms.data if ms else None) or {}).get("tuerme", [])
+
+    def _max(self) -> tuple[float, int, int] | None:
+        cand = [(m["ah"], t["turm"], k + 1) for t in self._data() for k, m in enumerate(t["module"]) if m["ah"] is not None]
+        return max(cand) if cand else None
+
+    @property
+    def native_value(self) -> float | None:
+        m = self._max()
+        return m[0] if m else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        tw, ms = self._data(), self._entry.runtime_data.modul_soc
+        mx = self._max()
+
+        def zeit(t):
+            return dt_util.utc_from_timestamp(t).isoformat() if t else None
+
+        def je(key):
+            return [[m[key] for m in t["module"]] for t in tw]
+
+        return {"turm": mx[1] if mx else None, "modul": mx[2] if mx else None,
+                "rueckstand_ah": je("ah"), "spanne_ah": je("spanne"), "status": je("status"), "messwert_ah": je("messwert"),
+                "gemessen_am": [[zeit(m["gemessen"]) for m in t["module"]] for t in tw],
+                "ah_zelle": [t["ah_zelle"] for t in tw],
+                "widerstand_spruenge": [t["spruenge"] for t in tw], "widerstand_min": modul_soc.R_MIN,
+                "widerstand_bereit": [t["r_bereit"] for t in tw], "widerstand_modul_mohm": [t["r_modul"] for t in tw],
+                "grund": [t["grund"] for t in tw], "uebersprungen": [t["skip"] for t in tw],
+                "letzte_messung": [None if not t["letzte_messung"] else
+                                   {"zeit": zeit(t["letzte_messung"]["t"]), "strom_a": t["letzte_messung"]["strom"],
+                                    "zellen": t["letzte_messung"]["zellen"]} for t in tw],
+                "strom_max_a": modul_soc.STROM_MAX_A, "stufen_mv": list(modul_soc.STUFEN),
+                "letzter_lauf": ms.letzter_lauf.isoformat() if ms and ms.letzter_lauf else None,
+                "fehler": ms.fehler if ms else None}

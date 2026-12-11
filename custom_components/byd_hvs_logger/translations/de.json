@@ -131,6 +131,9 @@
       "ausgleich_aufgeholt": {
         "name": "Ausgleich aufgeholt (experimentell)"
       },
+      "modul_rueckstand": {
+        "name": "Rückstand je Modul (experimentell)"
+      },
       "soc_sprung_unten": {
         "name": "SOC-Sprung unten"
       },

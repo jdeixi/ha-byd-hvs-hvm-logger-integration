@@ -173,6 +173,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             data["archiv_stand"] = {k: sauber(v) for k, v in (hl.info or {}).items() if k != "geaendert"} or None
             data["fruehwarnung"] = {"schwaechstes_modul": hl.weakest is not None, "kapazitaet": hl.capacity is not None,
                                     "ausgleich": hl.balancing is not None}
+        if getattr(rt, "modul_soc", None) is not None:
+            data["modul_rueckstand"] = rt.modul_soc.diagnose()  # nur Status und Anzahlen (ab 1.3.0)
         if getattr(rt, "kennzahlen", None) is not None:
             # je Sensor: „integration“ oder wem die feste ID sonst gehört; dazu nur Zahlen (Türme, Module, Zellen)
             data["kennzahlen"] = rt.kennzahlen.diagnose()
