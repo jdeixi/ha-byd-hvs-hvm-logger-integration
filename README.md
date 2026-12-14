@@ -25,11 +25,15 @@ Integration ersetzt das. Seit 0.4.0 braucht es für Tagesarchiv und BMS-Log auch
 
 ## Einrichten
 
-1. Einstellungen → Marketplace → **Über Link hinzufügen** → `https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration` →
-   **Hinzufügen** → „BYD HVS/HVM Logger“ in der Liste öffnen → **Installieren**. Der Marketplace verlangt dafür einmal die
-   Verbindung mit einem GitHub-Konto. Ein Neustart ist dabei nicht nötig; erscheint die Integration im nächsten Schritt
-   nicht, Home Assistant einmal neu starten. Vor Home Assistant 2026.11: HACS → ⋮ → **Benutzerdefinierte Repositories** →
-   dieselbe Adresse, Typ **Integration** → herunterladen → Home Assistant neu starten. Ab 1.3.2 hängt an jedem Release
+1. Einstellungen → Marketplace → Suche **„BYD HVS/HVM Logger“** → den Eintrag **„BYD HVS/HVM Logger –
+   Begleit-Integration“** (Typ Integration) öffnen → **Installieren**
+   ([↗ im Marketplace öffnen](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jdeixi&repository=ha-byd-hvs-hvm-logger-integration)). Ein Neustart ist dabei nicht nötig;
+   erscheint die Integration im nächsten Schritt nicht, Home Assistant einmal neu starten. Sie steht seit 14.12.2026 im
+   Katalog. Findet die Suche sie nicht (der Marketplace liest den Katalog erst nach einigen Stunden neu): Marketplace →
+   **Über Link hinzufügen** → `https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration` → **Hinzufügen** → in der Liste öffnen → **Installieren**
+   (verlangt einmal die Verbindung mit einem GitHub-Konto). Vor Home Assistant 2026.11: HACS → Suche „BYD HVS/HVM
+   Logger“ (sonst ⋮ → **Benutzerdefinierte Repositories** → dieselbe Adresse, Typ **Integration**) → herunterladen →
+   Home Assistant neu starten. Ab 1.3.2 hängt an jedem Release
    die Datei `byd_hvs_logger.zip`; Marketplace und HACS laden genau diese (daher die Download-Zahl). **Von Hand:** die
    Zip aus dem Release in `/config/custom_components/byd_hvs_logger/` entpacken (die Dateien liegen in der Zip ganz
    oben), dann Home Assistant neu starten.
@@ -526,11 +530,14 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`
   any more, where it would be public.
 
-Install: Settings → Marketplace → **Add from link** → this URL → **Add** → open it in the list → **Install** (asks you to
-connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger" (if it is not offered
+Install: Settings → Marketplace → search **"BYD HVS/HVM Logger"** → open **"BYD HVS/HVM Logger – Begleit-Integration"**
+(type Integration; [↗ open in the Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jdeixi&repository=ha-byd-hvs-hvm-logger-integration)) → **Install**; if the
+search does not find it yet (in the catalogue since 14 Dec 2026; the Marketplace re-reads it only every few hours):
+**Add from link** → this URL → **Add** → open it in the list → **Install** (asks you to connect a GitHub account once) → Settings → Devices & services → Add integration → "BYD HVS/HVM Logger" (if it is not offered
 there, restart Home Assistant once; one click:
 [↗ start setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)). Before Home
-Assistant 2026.11: HACS → ⋮ → Custom repositories → this URL, type **Integration** → download → restart. From 1.3.2 every
+Assistant 2026.11: HACS → search "BYD HVS/HVM Logger" (or ⋮ → Custom repositories → this URL, type **Integration**) →
+download → restart. From 1.3.2 every
 release carries `byd_hvs_logger.zip`, which Marketplace and HACS download (hence the download count); by hand: unpack it
 into `/config/custom_components/byd_hvs_logger/` (the files sit at the top of the zip) and restart. Requires Home Assistant 2024.11 or newer; from 1.0.0 the daily archive works
 with any database Home Assistant uses (SQLite, MariaDB/MySQL, PostgreSQL; up to 0.11.0 SQLite only). License: MIT.
