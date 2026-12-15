@@ -834,6 +834,8 @@ class ModulSoc(_Listeners):
                 "ohne_ergebnis": self.info.get("ohne"),
                 "tuerme": [{"module": len(t["module"]), "status": [m["status"] for m in t["module"]],
                             "spruenge": t["spruenge"], "r_bereit": t["r_bereit"], "grund": t["grund"], "skip": t["skip"],
+                            "verlust_status": [m["verlust_status"] for m in t["module"]],
+                            "verlust_messungen": t["verlust_messungen"], "verlust_tage": t["verlust_tage"],
                             "messungen": len((self.zustand or {}).get("towers", {}).get(str(t["turm"]), {}).get("messungen", []))}
                            for t in d.get("tuerme", [])]}
 

@@ -15,8 +15,13 @@ numpy. Je Turm für sich:
    Median der Module, ist sie weniger geladen; der Abstand in Ah ist ihr Rückstand, je Modul der Median seiner Zellen.
    Nur bis STROM_MAX_A (bei mehr Strom ungeprüft), nur mit gelerntem Widerstand.
 4. **Dazwischen fortschreiben:** Ausgleichsminuten des Moduls gegen den Median der Module × AUSGLEICH_MA. Eine neue
-   Messung wird mit dem Stand gemittelt (Gewicht nach Spanne). Die Spanne wächst mit den Tagen seit der Messung; einen
-   Dauerverlust kennt die Rechnung nicht, darum ist sie vorsichtig gewählt.
+   Messung wird mit dem Stand gemittelt (Gewicht nach Spanne). Die Spanne wächst mit den Tagen seit der Messung.
+5. **Dauerverlust je Modul lernen (ab 1.4.0):** Verliert ein Modul jeden Tag etwas mehr als die anderen, wächst sein
+   Rückstand stetig. Aus den Messungen wird eine Gerade gerechnet: Messwert = Anfang + Verlust × Tage + k × Ausgleich
+   (Anfang je Modul und lückenlosem Abschnitt, k = wahrer Ausgleichsstrom / AUSGLEICH_MA, für alle Module gemeinsam).
+   k ist nur auf VERLUST_K_SD genau bekannt und wird mitgeschätzt – sonst sähe ein falscher Ausgleichsstrom bei viel
+   Ausgleich wie ein Verlust aus. Gilt erst ab VERLUST_N Messungen über VERLUST_TAGE Tage und nur, wenn der Verlust
+   mindestens dreimal so groß ist wie seine Unsicherheit; bis dahin rechnet das Fortschreiben wie ohne ihn.
 
 Geprüft ist das nur an einer HVS (Laden aus dem Netz im Winter, unter 5 A). Reine Funktionen und ein JSON-Zustand;
 blockierend (liest die Datenbank), darum im Executor aufrufen.
@@ -53,6 +58,20 @@ FENSTER_S = 86400  # so viel wird auf einmal gelesen
 RUECKBLICK_S = 10 * 86400  # beim ersten Lauf so weit zurück (Recorder hält meist 10 Tage)
 ZELL_AH = {32: 25.0, 16: 54.0}  # Nennkapazität je Zelle nach Zellen je Modul: HVS 2,56 kWh, HVM 2,76 kWh
 MESSUNGEN_MAX = 10
+# Dauerverlust (Ah/Tag, HVS; ab 1.4.0). Geprüft an einer HVS mit bekanntem Verlust und an erfundenen Verläufen.
+VERLUST_N, VERLUST_TAGE = 5, 21.0  # so viele Messungen über so viele Tage, bis er gelten darf
+VERLUST_HALBWERT = 120.0  # Tage, nach denen eine Messung nur noch halb zählt
+VERLUST_K_SD = 0.14  # Unsicherheit des Ausgleichsstroms (66 ± 9 mA)
+VERLUST_R_SD = 0.5  # schwache Vorgabe, damit die Rechnung immer lösbar ist
+VERLUST_SIGMA, VERLUST_NU = 0.15, 6.0  # erwartete Streuung einer Messung und ihr Gewicht (in Messungen)
+VERLUST_SYS = 0.008  # kleinste Unsicherheit: über Monate schwankte der Verlust um etwa so viel
+VERLUST_SE_MAX = 0.02  # darüber noch „lernt“
+VERLUST_Z, VERLUST_Z_AUS = 3.0, 2.0  # gilt ab z × Unsicherheit (geprüft wird bei jeder Messung, 2 wäre zu oft falsch), bleibt bis z_aus
+VERLUST_KEINER, VERLUST_Z_KEINER = 0.03, 2.5  # „keiner“ nur, wenn Schätzung + z × Unsicherheit darunter liegt, sonst weiter „lernt“
+VERLUST_MAX = 0.3  # mehr ist kein Dauerverlust, sondern ein Fehler – dann nicht anwenden
+VERLUST_PUNKTE = 120  # so viele Messungen bleiben gemerkt
+VERLUST_LUECKE_AH = 0.1  # so viel unbekannter Ausgleich (Ah) seit der letzten Messung → neuer Abschnitt
+SPUR_S, SPUR_MAX_S = 1800, 26 * 3600  # Ausgleichssumme alle SPUR_S merken, so lange zurück (ein offener Ladeabschnitt)
 VERSION = 1
 
 
@@ -137,7 +156,7 @@ def abfragen(d: dict, a: float, b: float) -> tuple[list[dict], float]:
 
 def neuer_turm(per_modul: list[int]) -> dict:
     n = sum(per_modul)
-    return {"layout": per_modul,
+    return {"layout": per_modul, "verlust": _verlust_neu(len(per_modul)),
             "lern": {"ab": None, "cursor": None, "prev": None, "num": [0.0] * n, "den": 0.0, "n": 0.0, "t": None},
             "mess": {"ab": None, "cursor": None, "prev": None, "resume": None},
             "mods": [{"ah": None, "gemessen": None, "messwert": None, "extra": 0.0, "unbekannt": False} for _ in per_modul],
@@ -303,8 +322,214 @@ def spanne(tz: dict, st: dict, jetzt: float) -> float | None:
     return (SPANNE_START + SPANNE_TAG * tage) * _faktor(tz) + st["extra"]
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Dauerverlust je Modul
+
+def _verlust_neu(m: int) -> dict:
+    """b = aufsummierter Ausgleich je Modul (Ah gegen den Median, mit AUSGLEICH_MA), seg = lückenloser Abschnitt,
+    extra = unbekannter Ausgleich seit der letzten Messung, t = bis hierher gerechnet, spur = b über die letzten Stunden,
+    punkte = Messungen {t, seg, b, y}, erg = letztes Ergebnis."""
+    return {"b": [0.0] * m, "seg": 0, "extra": 0.0, "t": None, "spur": [], "punkte": [], "erg": None}
+
+
+def _verlust_ok(v, m: int) -> bool:
+    """Form der Merker wie _verlust_neu (m = Module)?"""
+    def zahlen(x, n):
+        return isinstance(x, list) and len(x) == n and all(isinstance(y, (int, float)) and math.isfinite(y) for y in x)
+
+    try:
+        return bool(isinstance(v, dict) and zahlen(v["b"], m) and zahlen([v["seg"], v["extra"]], 2)
+                    and (v["t"] is None or zahlen([v["t"]], 1)) and all(zahlen(s, m + 1) for s in v["spur"])
+                    and all(zahlen([p["t"], p["seg"]], 2) and zahlen(p["b"], m) and len(p["y"]) == m
+                            and all(y is None or zahlen([y], 1) for y in p["y"]) for p in v["punkte"])
+                    and (v["erg"] is None or (zahlen(v["erg"]["r"], m) and zahlen(v["erg"]["sd"], m)
+                                              and zahlen([v["erg"]["k"], v["erg"]["n"], v["erg"]["tage"]], 3)
+                                              and len(v["erg"]["status"]) == m)))
+    except (KeyError, TypeError):
+        return False
+
+
+def _verlust(tz: dict) -> dict:
+    """Merker für den Dauerverlust; fehlt er (Stand aus 1.3.x) oder passt er nicht, wird nur er neu angefangen – der
+    gelernte Widerstand und der Rückstand bleiben."""
+    if not _verlust_ok(tz.get("verlust"), len(tz["layout"])):
+        tz["verlust"] = _verlust_neu(len(tz["layout"]))
+    return tz["verlust"]
+
+
+def _bruch(v: dict) -> None:
+    v["seg"] += 1
+    v["extra"] = 0.0
+    v["spur"] = []
+
+
+def _spur(v: dict) -> None:
+    """Ausgleichssumme alle SPUR_S merken (v["t"] = jetzt)."""
+    if not v["spur"] or v["t"] - v["spur"][-1][0] >= SPUR_S:
+        v["spur"] = [s for s in v["spur"] if s[0] >= v["t"] - SPUR_MAX_S] + [[v["t"]] + [round(x, 4) for x in v["b"]]]
+
+
+def _b_bei(v: dict, t: float) -> list[float]:
+    """Ausgleichssumme zur Zeit t (aus der Spur, dazwischen geradlinig)."""
+    vor = None
+    for s in v["spur"]:
+        if s[0] >= t:
+            if vor is None or s[0] <= vor[0]:
+                return list(s[1:])
+            f = (t - vor[0]) / (s[0] - vor[0])
+            return [a + f * (b - a) for a, b in zip(vor[1:], s[1:])]
+        vor = s
+    if vor is not None and v["t"] is not None and v["t"] > vor[0] and t < v["t"]:
+        f = (t - vor[0]) / (v["t"] - vor[0])
+        return [a + f * (b - a) for a, b in zip(vor[1:], v["b"])]
+    return list(v["b"])
+
+
+def _loese(a: list[list[float]]) -> list[list[float]]:
+    """Kehrmatrix (Gauß-Jordan mit Pivot)."""
+    n = len(a)
+    m = [list(a[i]) + [1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(m[r][c]))
+        m[c], m[p] = m[p], m[c]
+        d = m[c][c]
+        m[c] = [x / d for x in m[c]]
+        for r in range(n):
+            if r != c and m[r][c]:
+                f = m[r][c]
+                m[r] = [x - f * y for x, y in zip(m[r], m[c])]
+    return [z[n:] for z in m]
+
+
+def verlust_fit(punkte: list[dict], module: int, f: float = 1.0) -> dict | None:
+    """Gerade je Modul (r, Ah/Tag, gegen den Median der Module) und gemeinsames k aus den Messpunkten, mit Unsicherheit
+    (sd, ohne VERLUST_SYS). Messwerte und Ausgleichssummen haben je Zeitpunkt einen eigenen gemeinsamen Versatz (der Median
+    wechselt das Modul) – darum zählen nur die Unterschiede zwischen den Modulen: je Messpunkt wird das Mittel abgezogen."""
+    if not punkte:
+        return None
+    jetzt, n_p = punkte[-1]["t"], module + 1
+    gruppen: dict = {}  # Abschnitt und gemessene Module → Punkte
+    for p in punkte:
+        da = tuple(m for m in range(module) if p["y"][m] is not None)
+        if len(da) < 2:
+            continue
+        my, mb = (sum(p[k][m] for m in da) / len(da) for k in ("y", "b"))
+        w = 0.5 ** ((jetzt - p["t"]) / 86400 / VERLUST_HALBWERT)
+        gruppen.setdefault((p["seg"], da), []).append((p["t"] / 86400, w, {m: (p["b"][m] - mb, p["y"][m] - my) for m in da}))
+    xx = [[0.0] * n_p for _ in range(n_p)]
+    xy = [0.0] * n_p
+    zeilen = []
+    frei = 0  # freie Messwerte: je Punkt und je Anfang einer weniger als Module (Mittel abgezogen)
+    for (_seg, da), q in gruppen.items():
+        if len(q) < 2:
+            continue
+        frei += (len(q) - 1) * (len(da) - 1)
+        w_sum = sum(w for _t, w, _v in q)
+        tm = sum(t * w for t, w, _v in q) / w_sum
+        for m in da:
+            bm, ym = (sum(v[m][i] * w for _t, w, v in q) / w_sum for i in (0, 1))
+            for t, w, v in q:
+                dt, db, dy = t - tm, v[m][0] - bm, v[m][1] - ym
+                zeilen.append((m, dt, db, dy, w))
+                xx[m][m] += w * dt * dt
+                xx[m][module] += w * dt * db
+                xx[module][m] += w * dt * db
+                xx[module][module] += w * db * db
+                xy[m] += w * dt * dy
+                xy[module] += w * db * dy
+    if not zeilen:
+        return None
+    s0 = (VERLUST_SIGMA * f) ** 2
+    s2 = s0
+    for _ in range(5):
+        a = [[x / s2 for x in z] for z in xx]
+        rs = [y / s2 for y in xy]
+        for m in range(module):
+            a[m][m] += 1 / (VERLUST_R_SD * f) ** 2
+        a[module][module] += 1 / VERLUST_K_SD ** 2
+        rs[module] += 1.0 / VERLUST_K_SD ** 2
+        inv = _loese(a)
+        th = [sum(inv[i][j] * rs[j] for j in range(n_p)) for i in range(n_p)]
+        ssr = sum(w * (dy - th[m] * dt - th[module] * db) ** 2 for m, dt, db, dy, w in zeilen)
+        s2 = (ssr + VERLUST_NU * s0) / (max(0.0, frei - module) + VERLUST_NU)
+    # gegen den Median der Module: bei gerader Zahl das Mittel der beiden mittleren
+    da = sorted({z[0] for z in zeilen}, key=lambda m: th[m])
+    mitte = {da[(len(da) - 1) // 2], da[len(da) // 2]}
+    r, sd = [], []
+    for m in range(module):
+        c = [(1.0 if i == m else 0.0) - (1 / len(mitte) if i in mitte else 0.0) for i in range(module)]
+        r.append(sum(x * y for x, y in zip(c, th)))
+        sd.append(math.sqrt(max(0.0, sum(c[i] * inv[i][j] * c[j] for i in range(module) for j in range(module)))))
+    return {"r": r, "sd": sd, "k": th[module], "k_sd": math.sqrt(max(0.0, inv[module][module]))}
+
+
+def _verlust_lernen(tz: dict) -> None:
+    v = tz["verlust"]
+    f, module = _faktor(tz), len(tz["layout"])
+    g = verlust_fit(v["punkte"], module, f)
+    if g is None:
+        v["erg"] = None
+        return
+    je_seg: dict = {}
+    for p in v["punkte"]:
+        je_seg.setdefault(p["seg"], []).append(p["t"])
+    n = sum(len(x) for x in je_seg.values() if len(x) > 1)
+    tage = sum(max(x) - min(x) for x in je_seg.values()) / 86400
+    reif = n >= VERLUST_N and tage >= VERLUST_TAGE
+    alt = v["erg"]["status"] if v["erg"] else [None] * module
+    status, sds = [], []
+    for m in range(module):
+        sd = math.hypot(g["sd"][m], VERLUST_SYS * f)
+        sds.append(sd)
+        z = VERLUST_Z_AUS if alt[m] == "gelernt" else VERLUST_Z
+        if not reif or sd > VERLUST_SE_MAX * f or abs(g["r"][m]) > VERLUST_MAX * f:
+            status.append("lernt")
+        elif abs(g["r"][m]) > z * sd:
+            status.append("gelernt")
+        else:  # nicht gefunden heißt nicht ausgeschlossen
+            status.append("keiner" if abs(g["r"][m]) + VERLUST_Z_KEINER * sd < VERLUST_KEINER * f else "lernt")
+    v["erg"] = {"r": [round(x, 5) for x in g["r"]], "sd": [round(x, 5) for x in sds], "k": round(g["k"], 4),
+                "status": status, "n": n, "tage": round(tage, 2)}
+
+
+def _verlust_anwenden(tz: dict) -> tuple[list[float], float]:
+    """Verlust je Modul (Ah/Tag) und k fürs Fortschreiben; solange nichts gelernt ist, 0 und 1 (wie bis 1.3.x)."""
+    e = tz["verlust"]["erg"]
+    if e is None or "gelernt" not in e["status"]:
+        return [0.0] * len(tz["layout"]), 1.0
+    return [r if s == "gelernt" else 0.0 for r, s in zip(e["r"], e["status"])], e["k"]
+
+
+def _auf_median(werte: list) -> list:
+    """Gemeinsamen Versatz entfernen: Der Rückstand gilt gegen den Median der Module. Beim Fortschreiben wandert der
+    mit (Module gleichen zu verschiedenen Zeiten aus), darum neu beziehen."""
+    da = [x for x in werte if x is not None]
+    md = median(da) if da else 0.0
+    return [None if x is None else x - md for x in werte]
+
+
+def _bezug(tz: dict) -> None:
+    for st, x in zip(tz["mods"], _auf_median([st["ah"] for st in tz["mods"]])):
+        st["ah"] = x
+
+
 def _uebernehmen(tz: dict, mess: dict) -> None:
-    for st, x in zip(tz["mods"], mess["ah"]):
+    v = tz["verlust"]
+    b_mess = _b_bei(v, mess["t"])
+    r, k = _verlust_anwenden(tz)
+    # Die Messung gilt für ihre Zeit; bis zum Stand (v["t"], ein langer Ladeabschnitt wird erst am Ende ausgewertet) den
+    # Ausgleich und Verlust dazurechnen – sonst ginge der Ausgleich am Ladeende verloren.
+    spaeter = max(0.0, (v["t"] or mess["t"]) - mess["t"]) / 86400 if v["spur"] else 0.0
+    dazu = [k * (b1 - b0) + x * spaeter if spaeter else 0.0 for b0, b1, x in zip(b_mess, v["b"], r)]
+    if v["punkte"] and v["extra"] > VERLUST_LUECKE_AH * _faktor(tz):
+        _bruch(v)
+    v["extra"] = 0.0
+    v["punkte"] = (v["punkte"] + [{"t": mess["t"], "seg": v["seg"], "b": [round(x, 4) for x in b_mess],
+                                   "y": [None if x is None else round(x, 4) for x in mess["ah"]]}])[-VERLUST_PUNKTE:]
+    _verlust_lernen(tz)
+    _bezug(tz)
+    jetzt = _auf_median([None if wert is None else wert + d for wert, d in zip(mess["ah"], dazu)])
+    for st, wert, x in zip(tz["mods"], mess["ah"], jetzt):
         if x is None:
             continue
         sp = spanne(tz, st, mess["t"])
@@ -314,7 +539,7 @@ def _uebernehmen(tz: dict, mess: dict) -> None:
             sd = MESS_SD * _faktor(tz)
             w = sp * sp / (sp * sp + sd * sd)
             st["ah"] = st["ah"] + w * (x - st["ah"])
-        st.update(gemessen=mess["t"], messwert=x, extra=0.0, unbekannt=False)
+        st.update(gemessen=mess["t"], messwert=wert, extra=0.0, unbekannt=False)
     tz["messungen"] = (tz["messungen"] + [mess])[-MESSUNGEN_MAX:]
 
 
@@ -323,39 +548,57 @@ def _ausgleich(tz: dict, prev: dict, p: dict) -> None:
     g = p["t"] - prev["t"]
     if g <= 0:
         return
-    mods = tz["mods"]
+    mods, v = tz["mods"], tz["verlust"]
+    if v["t"] is not None and abs(v["t"] - prev["t"]) > 1:
+        _bruch(v)  # dazwischen lief eine ältere Fassung (oder der Zeiger wurde zurückgesetzt): Summe nicht lückenlos
+    v["t"] = p["t"]
     if g > UNBEKANNT_S:
         for st in mods:
             st["unbekannt"] = st["gemessen"] is not None or st["unbekannt"]
+        _bruch(v)
         return
+    r, k = _verlust_anwenden(tz)
+    for st, x in zip(mods, r):
+        if st["ah"] is not None:
+            st["ah"] += x * g / 86400
     if g > AUSGLEICH_GAP_S:
         for st in mods:
             st["extra"] += (g - AUSGLEICH_GAP_S) / 3600 * AUSGLEICH_MA / 1000
+        v["extra"] += (g - AUSGLEICH_GAP_S) / 3600 * AUSGLEICH_MA / 1000
         g = AUSGLEICH_GAP_S
     h = prev.get("bal")
-    if not ac.hexok(h):
-        return
     per_modul = tz["layout"]
     z = sum(per_modul)
+    if not ac.hexok(h):  # nur Nullen = kein Ausgleich; sonst kein Wert: ein Verlust ist dann nicht vom Ausgleich zu trennen
+        if isinstance(h, str) and len(h) * 4 >= z and not set(h) - {"0"}:
+            _spur(v)
+        else:
+            v["extra"] += g / 3600 * AUSGLEICH_MA / 1000
+        return
     if len(h) * 4 < z:  # zu kurz (z. B. 32 statt 40 Zeichen): nicht verwertbar, wie eine Lücke
         for st in mods:
             st["extra"] += g / 3600 * AUSGLEICH_MA / 1000
+        v["extra"] += g / 3600 * AUSGLEICH_MA / 1000
         return
     try:
         bits = ac._bits(h)
     except ValueError:
+        v["extra"] += g / 3600 * AUSGLEICH_MA / 1000
         return
     grenzen = [sum(per_modul[:m]) for m in range(len(per_modul) + 1)]
     minuten = [sum(bits[grenzen[m]:grenzen[m + 1]]) / per_modul[m] * g / 60 for m in range(len(per_modul))]
     med = median(minuten)
-    for st, x in zip(mods, minuten):
+    for m, (st, x) in enumerate(zip(mods, minuten)):
+        v["b"][m] += (x - med) * AUSGLEICH_MA / 60000
         if st["ah"] is not None:
-            st["ah"] += (x - med) * AUSGLEICH_MA / 60000
+            st["ah"] += k * (x - med) * AUSGLEICH_MA / 60000
+    _spur(v)
 
 
 def messen(tz: dict, polls: list[dict], b: float, R: list[float] | None) -> float | None:
     """Ausgleich fortschreiben und abgeschlossene Ladeabschnitte messen. Gibt den Anfang eines offenen Abschnitts zurück
     (dort muss das nächste Fenster wieder lesen), sonst None."""
+    _verlust(tz)
     mess = tz["mess"]
     cur = mess["cursor"]
     neu = [p for p in polls if cur is None or p["t"] > cur]
@@ -397,6 +640,7 @@ def messen(tz: dict, polls: list[dict], b: float, R: list[float] | None) -> floa
         prev = p
     for r in ergebnisse[j:]:
         _uebernehmen(tz, r)
+    _bezug(tz)
     if neu:
         mess["cursor"] = neu[-1]["t"]
         mess["prev"] = {k: neu[-1][k] for k in ("t", "i", "soc", "bal")}  # ohne Zellen: der Ausgleich braucht sie nicht
@@ -479,18 +723,34 @@ def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: 
             a = lern["ab"] = weiter
         # 2. messen und fortschreiben (mit dem Widerstand von jetzt); offener Ladeabschnitt → dort wieder anfangen
         R = widerstand(tz)
-        m = tz["mess"]
-        a = m["resume"] if m["resume"] is not None else (m["ab"] if m["ab"] is not None else start)
-        while a < ende and not (stop is not None and stop.is_set()):
-            b = min(a + FENSTER_S, ende)
-            polls, weiter = abfragen(lesen(con, prefix, t, eids, a, b, strom), a, b)
-            resume = messen(tz, polls, b, R) if polls else None
-            m["ab"] = weiter
-            nxt = resume if resume is not None and resume > a else weiter
-            if nxt <= a:
-                break
-            a = nxt
+        # Stand aus 1.3.x: Messungen sind da, die Merker für den Dauerverlust noch nicht
+        nachholen = bool(tz["messungen"]) and not _verlust_ok(tz.get("verlust"), len(per))
+        _messlauf(con, prefix, t, eids, strom, tz, R, start, ende, stop)
+        if nachholen and not (stop is not None and stop.is_set()):
+            # Die letzten Tage noch einmal an einem zweiten Turm rechnen und nur dessen Merker übernehmen – das Lernen
+            # fängt so nicht bei null an, der Rückstand bleibt, wie er ist.
+            schatten = neuer_turm(per)
+            _messlauf(con, prefix, t, eids, strom, schatten, R, start, ende, stop)
+            if schatten["mess"]["cursor"] == tz["mess"]["cursor"]:
+                tz["verlust"] = schatten["verlust"]
+                nachholen = False
+        if nachholen:  # nicht bis zum Ende gekommen: beim nächsten Lauf noch einmal versuchen
+            tz.pop("verlust", None)
     return z
+
+
+def _messlauf(con, prefix, t, eids, strom, tz, R, start, ende, stop) -> None:
+    m = tz["mess"]
+    a = m["resume"] if m["resume"] is not None else (m["ab"] if m["ab"] is not None else start)
+    while a < ende and not (stop is not None and stop.is_set()):
+        b = min(a + FENSTER_S, ende)
+        polls, weiter = abfragen(lesen(con, prefix, t, eids, a, b, strom), a, b)
+        resume = messen(tz, polls, b, R) if polls else None
+        m["ab"] = weiter
+        nxt = resume if resume is not None and resume > a else weiter
+        if nxt <= a:
+            break
+        a = nxt
 
 
 def _per_modul(con, eids, ende) -> list[int]:
@@ -547,10 +807,20 @@ def _ergebnis(zustand: dict, jetzt: float) -> dict:
             mods.append({"ah": round(st["ah"], 2) + 0.0 if zahl else None,
                          "spanne": round(sp, 2) if zahl and sp is not None else None, "status": status,
                          "gemessen": st["gemessen"], "messwert": None if st["messwert"] is None else round(st["messwert"], 2)})
+        v = tz["verlust"] if _verlust_ok(tz.get("verlust"), len(per)) else {}
+        e = v.get("erg")
+        for m, x in enumerate(mods):
+            s = e["status"][m] if e else "lernt"
+            x.update(verlust_status=s, verlust=round(e["r"][m], 3) + 0.0 if e and s == "gelernt" else 0.0 if s == "keiner" else None,
+                     verlust_sd=round(e["sd"][m], 3) if e and s != "lernt" else None)
         last = tz["messungen"][-1] if tz["messungen"] else None
         tuerme.append({"turm": int(key), "ah_zelle": ZELL_AH.get(per[0]) if per else None,
                        "spruenge": int(round(tz["lern"]["n"])), "r_min": R_MIN, "r_bereit": R is not None, "r_modul": r_mod,
                        "module": mods, "grund": tz.get("grund"), "skip": dict(tz["skip"]),
                        "letzte_messung": None if last is None else {"t": last["t"], "strom": last["strom"],
-                                                                     "zellen": last["zellen"]}})
+                                                                     "zellen": last["zellen"]},
+                       "verlust_messungen": e["n"] if e else min(1, len(v.get("punkte") or [])),
+                       "verlust_tage": round(e["tage"], 1) if e else 0.0,
+                       "verlust_grenze": round(VERLUST_KEINER * _faktor(tz), 3),
+                       "ausgleich_ma": round(AUSGLEICH_MA * e["k"]) if e and "gelernt" in e["status"] else None})
     return {"tuerme": tuerme}

@@ -328,4 +328,10 @@ class ModuleLagSensor(SensorEntity):
                 # ob gerade gerechnet wird und warum ein Turm kein Ergebnis hat – die Karte zeigt sonst gar nichts
                 "tuerme": [t["turm"] for t in tw], "rechnet": bool(ms and ms.rechnet),
                 "ohne_ergebnis": dict((ms.info.get("ohne") or {}) if ms else {}),
-                "hinweis": "keine_module" if ms and ms.info.get("tuerme") == [] else None}
+                "hinweis": "keine_module" if ms and ms.info.get("tuerme") == [] else None,
+                # ab 1.4.0: Dauerverlust je Modul gegen den Median (Ah/Tag, + = fällt weiter zurück), aus den Messungen gelernt
+                "verlust_ah_tag": je("verlust"), "verlust_unsicherheit": je("verlust_sd"), "verlust_status": je("verlust_status"),
+                "verlust_messungen": [t["verlust_messungen"] for t in tw], "verlust_tage": [t["verlust_tage"] for t in tw],
+                "verlust_grenze_ah_tag": [t["verlust_grenze"] for t in tw],  # „keiner“ = sicher darunter
+                "verlust_min": {"messungen": modul_soc.VERLUST_N, "tage": modul_soc.VERLUST_TAGE},
+                "ausgleich_ma": [t["ausgleich_ma"] for t in tw]}

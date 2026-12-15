@@ -278,6 +278,20 @@ Wechselrichters sind genauer.
   „Rückstand ‹exp.› 1,0 Ah ±0,5“, „gleichauf“ (innerhalb der Spanne) oder den Status im Modulkasten – ab Akku-Zellen
   0.39.1 ohne Ergebnis „noch offen“, „rechnet …“, „Fehler“ oder „keine Daten“ mit dem Grund im Tooltip.
 
+  **Dauerverlust je Modul (ab 1.4.0):** Verliert ein Modul jeden Tag etwas mehr Ladung als die übrigen, wächst sein
+  Rückstand stetig. Die Integration lernt das aus den Messungen und rechnet es zwischen zwei Messungen mit ein. Weil
+  auch ein etwas anderer Ausgleichsstrom als 66 mA wie ein Verlust aussähe, schätzt sie beides zusammen. Ein Verlust
+  gilt erst ab 5 Messungen über mindestens 21 Tage und nur, wenn er mindestens dreimal so groß ist wie seine
+  Unsicherheit – bis dahin ändert sich an der Rechnung nichts. Kleine Verluste brauchen länger, und wird jeden Tag
+  gleich viel ausgeglichen, lässt er sich gar nicht trennen („lernt“ bleibt stehen). Nach dem Update von 1.3.x rechnet
+  der erste Lauf die letzten 10 Tage aus dem Recorder dafür einmal nach. Attribute je Turm und Modul:
+  `verlust_ah_tag` (+ = verliert mehr als der Median der Module, − = weniger; leer, solange gelernt wird),
+  `verlust_unsicherheit`, `verlust_status` (`lernt`, `gelernt`, `keiner` = sicher unter
+  30 mAh am Tag, bei HVM 65); je Turm `verlust_grenze_ah_tag` (diese Grenze), `verlust_messungen`, `verlust_tage`, `ausgleich_ma` (geschätzter Ausgleichsstrom, sobald ein Verlust gelernt ist);
+  dazu `verlust_min`. Geprüft an einer HVS und an erfundenen Verläufen. Ab 1.4.0 zählt außerdem der Ausgleich mit, der
+  zwischen der Messung bei etwa 60 % und dem Ende derselben Ladung lief, und der Rückstand bleibt auch dann auf den
+  Median der Module bezogen, wenn sie zu verschiedenen Zeiten ausgleichen.
+
 Die ersten beiden und „Ausgleich aufgeholt“ liest die Integration aus `/config/byd_hvs_logger/archiv/index.json` (nachts geschrieben; ältere Tage
 werden nachgerechnet), den dritten aus der Zusammenfassung des BMS-Logs.
 
@@ -440,6 +454,18 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   `hinweis` (`keine_module`: no module sensors in the recorder); `letzter_lauf` empty = the first run is still due
   (about 3 minutes after enabling). From Battery cells 0.39.1 the card shows "pending", "computing …", "error" or
   "no data" with the reason in the tooltip instead of nothing.
+  **Steady loss per module (from 1.4.0):** if a module loses a little more charge every day than the others, its lag
+  keeps growing. The integration learns this from the measurements and includes it between two measurements. A balancing
+  current slightly different from 66 mA would look like a loss too, so both are estimated together. A loss only counts
+  after 5 measurements over at least 21 days and only if it is at least three times its uncertainty – until then the
+  calculation is unchanged. Small losses take longer, and if balancing is the same every day it cannot be separated at
+  all ("learning" stays). After updating from 1.3.x the first run goes through the last 10 days of the recorder once to
+  catch up. Attributes per tower and module: `verlust_ah_tag` (+ = loses more than the median of the modules, − =
+  less; empty while learning), `verlust_unsicherheit` (uncertainty), `verlust_status` (`lernt` = learning, `gelernt` =
+  learned, `keiner` = safely below 30 mAh per day, 65 on HVM); per tower `verlust_grenze_ah_tag` (that limit), `verlust_messungen`, `verlust_tage`, `ausgleich_ma` (estimated
+  balancing current once a loss is learned); plus `verlust_min`. Tested on one HVS and on made-up data. From 1.4.0 the
+  balancing between the measurement at about 60 % and the end of the same charge counts as well, and the lag stays
+  relative to the median of the modules even if they balance at different times.
 - **Daily archive** (from 0.4.0) – the integration **writes the archive itself**: every night from 00:20 the previous
   day from the HA database (read only), after a restart missing days of the last 9 days – no script, YAML
   or restart needed. From 1.0.0 it reads through Home Assistant's recorder (its own connection, in the recorder's
