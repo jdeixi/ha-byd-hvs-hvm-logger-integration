@@ -287,7 +287,7 @@ Wechselrichters sind genauer.
   der erste Lauf die letzten 10 Tage aus dem Recorder dafür einmal nach. Attribute je Turm und Modul:
   `verlust_ah_tag` (+ = verliert mehr als der Median der Module, − = weniger; leer, solange gelernt wird),
   `verlust_unsicherheit`, `verlust_status` (`lernt`, `gelernt`, `keiner` = sicher unter
-  30 mAh am Tag, bei HVM 65); je Turm `verlust_grenze_ah_tag` (diese Grenze), `verlust_messungen`, `verlust_tage`, `ausgleich_ma` (geschätzter Ausgleichsstrom, sobald ein Verlust gelernt ist);
+  30 mAh am Tag, bei HVM 65); je Turm `verlust_grenze_ah_tag` (diese Grenze), `verlust_messungen`, `verlust_tage`, `ausgleich_ma` (womit die Rechnung den Ausgleich ansetzt, sobald ein Verlust gelernt ist – ein Rechenwert, keine Strommessung);
   dazu `verlust_min`. Geprüft an einer HVS und an erfundenen Verläufen. Ab 1.4.0 zählt außerdem der Ausgleich mit, der
   zwischen der Messung bei etwa 60 % und dem Ende derselben Ladung lief, und der Rückstand bleibt auch dann auf den
   Median der Module bezogen, wenn sie zu verschiedenen Zeiten ausgleichen.
@@ -462,8 +462,8 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   all ("learning" stays). After updating from 1.3.x the first run goes through the last 10 days of the recorder once to
   catch up. Attributes per tower and module: `verlust_ah_tag` (+ = loses more than the median of the modules, − =
   less; empty while learning), `verlust_unsicherheit` (uncertainty), `verlust_status` (`lernt` = learning, `gelernt` =
-  learned, `keiner` = safely below 30 mAh per day, 65 on HVM); per tower `verlust_grenze_ah_tag` (that limit), `verlust_messungen`, `verlust_tage`, `ausgleich_ma` (estimated
-  balancing current once a loss is learned); plus `verlust_min`. Tested on one HVS and on made-up data. From 1.4.0 the
+  learned, `keiner` = safely below 30 mAh per day, 65 on HVM); per tower `verlust_grenze_ah_tag` (that limit), `verlust_messungen`, `verlust_tage`, `ausgleich_ma` (what the
+  calculation uses for balancing once a loss is learned – a fitted value, not a measured current); plus `verlust_min`. Tested on one HVS and on made-up data. From 1.4.0 the
   balancing between the measurement at about 60 % and the end of the same charge counts as well, and the lag stays
   relative to the median of the modules even if they balance at different times.
 - **Daily archive** (from 0.4.0) – the integration **writes the archive itself**: every night from 00:20 the previous

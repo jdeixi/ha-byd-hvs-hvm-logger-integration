@@ -62,6 +62,7 @@ MESSUNGEN_MAX = 10
 VERLUST_N, VERLUST_TAGE = 5, 21.0  # so viele Messungen über so viele Tage, bis er gelten darf
 VERLUST_HALBWERT = 120.0  # Tage, nach denen eine Messung nur noch halb zählt
 VERLUST_K_SD = 0.14  # Unsicherheit des Ausgleichsstroms (66 ± 9 mA)
+VERLUST_K_MIN, VERLUST_K_MAX = 0.5, 1.5  # außerhalb passt die Rechnung nicht zum Ausgleich – dann nichts behaupten
 VERLUST_R_SD = 0.5  # schwache Vorgabe, damit die Rechnung immer lösbar ist
 VERLUST_SIGMA, VERLUST_NU = 0.15, 6.0  # erwartete Streuung einer Messung und ihr Gewicht (in Messungen)
 VERLUST_SYS = 0.008  # kleinste Unsicherheit: über Monate schwankte der Verlust um etwa so viel
@@ -475,7 +476,7 @@ def _verlust_lernen(tz: dict) -> None:
         je_seg.setdefault(p["seg"], []).append(p["t"])
     n = sum(len(x) for x in je_seg.values() if len(x) > 1)
     tage = sum(max(x) - min(x) for x in je_seg.values()) / 86400
-    reif = n >= VERLUST_N and tage >= VERLUST_TAGE
+    reif = n >= VERLUST_N and tage >= VERLUST_TAGE and VERLUST_K_MIN <= g["k"] <= VERLUST_K_MAX
     alt = v["erg"]["status"] if v["erg"] else [None] * module
     status, sds = [], []
     for m in range(module):
