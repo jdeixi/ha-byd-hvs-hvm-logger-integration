@@ -803,9 +803,8 @@ class ModulSoc(_Listeners):
     @callback
     def takt_geaendert(self) -> None:
         """Abfrageintervall geändert (ab 1.4.1): Die bisherigen Abstände gelten nicht mehr – sonst stünde in der Karte
-        bis zum nächsten Lauf weiter „Abfrage zu selten“, obwohl das gerade behoben wurde."""
-        if not self.aktiv():
-            return
+        bis zum nächsten Lauf weiter „Abfrage zu selten“, obwohl das gerade behoben wurde. Auch bei ausgeschaltetem Sensor
+        merken: Der erste Lauf liest bis zu 10 Tage zurück und sähe sonst nur den alten Abstand."""
         self.takt_seit = time.time()
         self.data = modul_soc.ergebnis(self.zustand, time.time(), self.takt_seit)
         self._notify()
