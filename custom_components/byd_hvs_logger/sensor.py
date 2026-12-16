@@ -317,6 +317,8 @@ class ModuleLagSensor(SensorEntity):
                 "ah_zelle": [t["ah_zelle"] for t in tw],
                 "widerstand_spruenge": [t["spruenge"] for t in tw], "widerstand_min": modul_soc.R_MIN,
                 "widerstand_bereit": [t["r_bereit"] for t in tw], "widerstand_modul_mohm": [t["r_modul"] for t in tw],
+                # ab 1.4.1: üblicher Abstand der letzten Abfragen mit Strom; über dem Höchstwert kommt kein Sprung dazu
+                "abfrage_abstand_s": [t["abstand"] for t in tw], "abfrage_abstand_max_s": int(modul_soc.PAAR_S),
                 "grund": [t["grund"] for t in tw], "uebersprungen": [t["skip"] for t in tw],
                 "letzte_messung": [None if not t["letzte_messung"] else
                                    {"zeit": zeit(t["letzte_messung"]["t"]), "strom_a": t["letzte_messung"]["strom"],

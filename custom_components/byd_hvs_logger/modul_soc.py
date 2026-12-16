@@ -9,7 +9,9 @@ numpy. Je Turm für sich:
    Stromsprung Modul 1 allein zu springen.)
 2. **Widerstand je Zelle lernen:** zwei aufeinanderfolgende Abfragen höchstens PAAR_S auseinander, Stromsprung mindestens
    SPRUNG_A, Ladestand 30–90 %, alle Module in beiden Abfragen frisch geschrieben: R = −Σ(ΔU·ΔI) / ΣΔI² je Zelle, als
-   laufende Summen mit langsamem Vergessen (HALBWERT_TAGE). Erst ab R_MIN Sprüngen gilt er als gelernt.
+   laufende Summen mit langsamem Vergessen (HALBWERT_TAGE). Erst ab R_MIN Sprüngen gilt er als gelernt. Liegen die
+   Abfragen immer weiter auseinander als PAAR_S, kommt nie ein Sprung dazu; darum merkt sich der Lauf ab 1.4.1 den
+   Abstand der letzten Abfragen (abstand()), damit die Karte den Grund nennen kann.
 3. **Messen:** Beim Laden (mindestens LADEN_AH) kreuzt jede Zelle die Stufe bei STUFEN mV – die Spannung um
    Strom × Widerstand berichtigt, über MEDIAN_N Abfragen geglättet. Wo eine Zelle die Stufe später kreuzt als der
    Median der Module, ist sie weniger geladen; der Abstand in Ah ist ihr Rückstand, je Modul der Median seiner Zellen.
@@ -41,6 +43,9 @@ SPRUNG_A = 2.0  # … mit mindestens so viel Stromänderung
 SOC_LERNEN = (30.0, 90.0)  # … bei Ladestand von–bis (an den Enden ist die Spannungskurve steil)
 HALBWERT_TAGE = 60.0  # alte Sprünge zählen nach so vielen Tagen nur noch halb (Jahreszeit, Alterung)
 R_MIN = 100  # so viele Sprünge, bis der Widerstand als gelernt gilt
+# Abstand der Abfragen (ab 1.4.1): Median der letzten ABSTAND_N Paare, erst ab ABSTAND_MIN. Nur Paare mit Strom – in Ruhe
+# ändern sich die Zellwerte kaum, und der Recorder schreibt dann seltener, als abgefragt wird.
+ABSTAND_N, ABSTAND_MIN, ABSTAND_A = 20, 5, 1.0
 LADEN_EIN, GEGEN_A, PAUSE_S, LUECKE_S = -0.8, 0.3, 90.0, 180.0  # Ladeabschnitt: Strom ≤ −0,8 A, Pausen ≤ 90 s, kein Entladen > 0,3 A
 LADEN_AH = 5.0  # Ladeabschnitt mindestens so viel Ah
 STUFEN = (3338.0, 3343.0, 3348.0)  # Stufe beim Laden (mV, berichtigt um Strom × Widerstand)
@@ -182,16 +187,33 @@ def widerstand(tz: dict) -> list[float] | None:
     return [-x / lern["den"] for x in lern["num"]]
 
 
+def _abstaende(lern: dict) -> list:
+    x = lern.get("abst")  # fehlt in einem Speicher von vor 1.4.1
+    if not isinstance(x, list):
+        return []
+    return [e for e in x if isinstance(e, list) and len(e) == 2 and all(isinstance(v, (int, float)) for v in e)]
+
+
+def abstand(tz: dict, seit: float | None = None) -> int | None:
+    """Üblicher Abstand der letzten Abfragen (s) oder None, solange zu wenig da ist. ``seit``: nur Paare ab diesem
+    Zeitpunkt (das Abfrageintervall wurde geändert – ältere Abstände gelten dann nicht mehr)."""
+    d = [dt for t, dt in _abstaende(tz["lern"]) if seit is None or t >= seit]
+    return int(round(median(d))) if len(d) >= ABSTAND_MIN else None
+
+
 def lernen(tz: dict, polls: list[dict]) -> None:
     """Sprungpaare in die Summen (nur Abfragen nach dem Lern-Zeiger – nie doppelt)."""
     lern = tz["lern"]
     prev = lern["prev"]
+    abst = _abstaende(lern)
     for p in polls:
         if lern["cursor"] is not None and p["t"] <= lern["cursor"]:
             continue
         if prev is not None and len(prev["c"]) == len(p["c"]):
             dt, di = p["t"] - prev["t"], p["i"] - prev["i"]
             soc = prev["soc"]
+            if dt > 0 and max(abs(prev["i"]), abs(p["i"])) >= ABSTAND_A:
+                abst.append([round(prev["t"], 1), round(dt, 1)])
             if (0 < dt <= PAAR_S and abs(di) >= SPRUNG_A and prev["f"] and p["f"] and soc is not None
                     and SOC_LERNEN[0] <= soc < SOC_LERNEN[1]):
                 _vergessen(lern, p["t"])
@@ -201,6 +223,7 @@ def lernen(tz: dict, polls: list[dict]) -> None:
         prev = p
         lern["cursor"] = p["t"]
     lern["prev"] = prev
+    lern["abst"] = abst[-ABSTAND_N:]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -771,18 +794,18 @@ def _per_modul(con, eids, ende) -> list[int]:
 # ---------------------------------------------------------------------------------------------------------------------
 # Ergebnis für den Sensor
 
-def ergebnis(zustand: dict | None, jetzt: float) -> dict | None:
+def ergebnis(zustand: dict | None, jetzt: float, seit: float | None = None) -> dict | None:
     """Je Turm: Zellen-Ah, Widerstand (Anzahl Sprünge, gelernt?, Module relativ in mΩ) und je Modul Rückstand (Ah),
-    Spanne, Status (lernt, wartet, gemessen, gerechnet, zu_alt, unbekannt), gemessen am, Messwert."""
+    Spanne, Status (lernt, wartet, gemessen, gerechnet, zu_alt, unbekannt), gemessen am, Messwert. ``seit``: abstand()."""
     if not gueltig(zustand) or not zustand["towers"]:
         return None
     try:
-        return _ergebnis(zustand, jetzt)
+        return _ergebnis(zustand, jetzt, seit)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, ZeroDivisionError):
         return None  # Inhalt passt trotz richtiger Form nicht – lieber „kein Wert“ als ein Fehler beim Start
 
 
-def _ergebnis(zustand: dict, jetzt: float) -> dict:
+def _ergebnis(zustand: dict, jetzt: float, seit: float | None) -> dict:
     tuerme = []
     for key in sorted(zustand["towers"], key=int):
         tz = zustand["towers"][key]
@@ -817,6 +840,7 @@ def _ergebnis(zustand: dict, jetzt: float) -> dict:
         last = tz["messungen"][-1] if tz["messungen"] else None
         tuerme.append({"turm": int(key), "ah_zelle": ZELL_AH.get(per[0]) if per else None,
                        "spruenge": int(round(tz["lern"]["n"])), "r_min": R_MIN, "r_bereit": R is not None, "r_modul": r_mod,
+                       "abstand": abstand(tz, seit),
                        "module": mods, "grund": tz.get("grund"), "skip": dict(tz["skip"]),
                        "letzte_messung": None if last is None else {"t": last["t"], "strom": last["strom"],
                                                                      "zellen": last["zellen"]},

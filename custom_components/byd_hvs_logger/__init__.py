@@ -125,6 +125,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, ms.bei_stop))
     entry.runtime_data = Runtime(poller, bms, hl, archiv, hinweise, kennzahlen, ms)
     poller.apply(entry.options.get(CONF_POLL, 0))
+    entry.async_on_unload(poller.add_listener(ms.takt_geaendert))  # erst nach dem ersten apply: nur echte Änderungen
     bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     # Home Assistant fährt herunter: laufendes Lesen sofort beenden (Wartezeiten bis 150 s; Archiv: Warten auf die Datenbank)
@@ -757,6 +758,7 @@ class ModulSoc(_Listeners):
         self.data: dict | None = None  # modul_soc.ergebnis
         self.letzter_lauf: datetime | None = None
         self.fehler: str | None = None
+        self.takt_seit: float | None = None  # ab 1.4.1: letzte Änderung des Abfrageintervalls (modul_soc.abstand)
         self.rechnet = False  # ab 1.3.1: ein Lauf liest gerade (die Karte zeigt „rechnet …“ statt nichts)
         self.info: dict = {}  # ab 1.3.1: modul_soc.lauf(info=…) des letzten erfolgreichen Laufs, nur im Speicher
         self._lock = asyncio.Lock()
@@ -785,12 +787,29 @@ class ModulSoc(_Listeners):
                 self.letzter_lauf = datetime.fromisoformat(stored["letzter_lauf"]) if stored.get("letzter_lauf") else None
             except ValueError:
                 self.letzter_lauf = None
+            seit = stored.get("takt_seit")
+            self.takt_seit = float(seit) if isinstance(seit, (int, float)) else None
         if self.zustand is not None and not modul_soc.gueltig(self.zustand):
             _LOGGER.warning("Rückstand je Modul: gespeicherter Stand passt nicht zu dieser Fassung – fängt neu an")
             self.zustand = None
-        self.data = modul_soc.ergebnis(self.zustand, time.time())
+        self.data = modul_soc.ergebnis(self.zustand, time.time(), self.takt_seit)
         self._unsub = async_track_time_interval(self.hass, self._tick, MODUL_SOC_TAKT)
         self._unsub_start = async_call_later(self.hass, MODUL_SOC_START_S, self._tick)
+
+    async def _speichern(self) -> None:
+        await self._store.async_save({"zustand": self.zustand, "takt_seit": self.takt_seit,
+                                      "letzter_lauf": self.letzter_lauf.isoformat() if self.letzter_lauf else None})
+
+    @callback
+    def takt_geaendert(self) -> None:
+        """Abfrageintervall geändert (ab 1.4.1): Die bisherigen Abstände gelten nicht mehr – sonst stünde in der Karte
+        bis zum nächsten Lauf weiter „Abfrage zu selten“, obwohl das gerade behoben wurde."""
+        if not self.aktiv():
+            return
+        self.takt_seit = time.time()
+        self.data = modul_soc.ergebnis(self.zustand, time.time(), self.takt_seit)
+        self._notify()
+        self.entry.async_create_task(self.hass, self._speichern(), "byd_hvs_logger Rückstand je Modul speichern")
 
     async def _tick(self, _now=None) -> None:
         if self._lock.locked() or not self.aktiv():
@@ -820,8 +839,8 @@ class ModulSoc(_Listeners):
                         return
                     self.zustand, self.fehler, self.info = z, None, info
                 self.letzter_lauf = dt_util.utcnow()
-                await self._store.async_save({"zustand": self.zustand, "letzter_lauf": self.letzter_lauf.isoformat()})
-                self.data = modul_soc.ergebnis(self.zustand, time.time())
+                await self._speichern()
+                self.data = modul_soc.ergebnis(self.zustand, time.time(), self.takt_seit)
             finally:
                 self.rechnet = False
             self._notify()
@@ -833,7 +852,7 @@ class ModulSoc(_Listeners):
                 "fehler": self.fehler, "rechnet": self.rechnet, "tuerme_gefunden": self.info.get("tuerme"),
                 "ohne_ergebnis": self.info.get("ohne"),
                 "tuerme": [{"module": len(t["module"]), "status": [m["status"] for m in t["module"]],
-                            "spruenge": t["spruenge"], "r_bereit": t["r_bereit"], "grund": t["grund"], "skip": t["skip"],
+                            "spruenge": t["spruenge"], "r_bereit": t["r_bereit"], "abfrage_abstand_s": t["abstand"], "grund": t["grund"], "skip": t["skip"],
                             "verlust_status": [m["verlust_status"] for m in t["module"]],
                             "verlust_messungen": t["verlust_messungen"], "verlust_tage": t["verlust_tage"],
                             "messungen": len((self.zustand or {}).get("towers", {}).get(str(t["turm"]), {}).get("messungen", []))}
