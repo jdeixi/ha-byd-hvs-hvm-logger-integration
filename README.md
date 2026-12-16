@@ -258,9 +258,11 @@ Wechselrichters sind genauer.
   beim Laden: Jede Zelle kreuzt bei etwa 60 % Ladestand eine kleine Stufe in der Spannung (3338/3343/3348 mV); wo die
   Zellen eines Moduls sie später kreuzen als die übrigen, fehlt ihnen Ladung – der Abstand in Ah ist der Rückstand.
   Vorher wird jede Zellspannung um Strom × Widerstand der Zelle berichtigt. Den **Widerstand je Zelle lernt die
-  Integration selbst** aus den Stromsprüngen (mindestens 2 A zwischen zwei Abfragen im Abstand von höchstens 25 s,
-  Ladestand 30–90 %); **dafür das Abfrageintervall auf 20 s stellen**, mit 30–60 s lernt sie nie etwas. Erst ab 100
-  Sprüngen misst sie. Zwischen zwei Messungen rechnet sie mit den Ausgleichsminuten weiter, eine neue Messung wird mit
+  Integration selbst** aus den Stromsprüngen (mindestens 2 A zwischen zwei aufeinanderfolgenden Abfragen,
+  Ladestand 30–90 %). **Am schnellsten geht das mit einem Abfrageintervall von 20 s**; ab 1.5.0 lernt sie auch mit 30–60 s, bei
+  60 s etwa halb so schnell (bis 1.4.1 nur, wenn die Abfragen höchstens 25 s auseinanderlagen). Die Spannung einer Zelle gibt
+  nach einem Stromsprung noch etwas nach; je später die nächste Abfrage, desto größer schiene der Widerstand. Das rechnet sie
+  heraus (bestimmt an einer HVS). Kommen die Werte seltener als alle 80 s, lernt sie nichts. Erst ab 100 Sprüngen misst sie. Zwischen zwei Messungen rechnet sie mit den Ausgleichsminuten weiter, eine neue Messung wird mit
   dem Stand gemittelt. Die **Spanne** (± Ah) wächst mit den Tagen seit der Messung; nach 6 Wochen ohne Messung gibt es
   keine Zahl mehr, nach einer Lücke von über 2 Stunden in den Daten auch nicht (bis zur nächsten Messung). Gemessen wird
   nur bis 6 A Ladestrom. **Geprüft ist das nur an einer HVS** beim Laden aus dem Netz mit weniger als 5 A im Winter; bei
@@ -276,9 +278,8 @@ Wechselrichters sind genauer.
   `ohne_ergebnis` (je ausgelassenem Turm der Grund, z. B. `keine_zellen`: ein Modul ohne Zellwerte in der letzten
   Stunde) und `hinweis` (`keine_module`: keine Modul-Sensoren im Recorder). Ab 1.4.1: `abfrage_abstand_s` (je Turm, wie
   weit die letzten Abfragen mit Strom üblicherweise auseinanderlagen; leer, bis fünf da sind, und nach dem Ändern des
-  Intervalls) und `abfrage_abstand_max_s` (25) – liegt der erste Wert darüber, lernt der Sensor so nicht, und Akku-Zellen
-  ab 0.51.2 nennt den Grund. Bei 2 oder 3 Türmen mit je über 128 Zellen (HVS mit 5 Modulen) dauert schon das Auslesen so lange (gerechnet, siehe
-  unten „Abfrage“). Dazu wie bisher `letzter_lauf` (leer =
+  Intervalls) und `abfrage_abstand_max_s` (80, in 1.4.1 noch 25) – liegt der erste Wert darüber, lernt der Sensor so nicht, und
+  Akku-Zellen ab 0.51.2 nennt den Grund. Dazu wie bisher `letzter_lauf` (leer =
   erster Lauf steht aus, etwa 3 Minuten nach dem Einschalten) und `fehler`. Die Karte Akku-Zellen zeigt
   „Rückstand ‹exp.› 1,0 Ah ±0,5“, „gleichauf“ (innerhalb der Spanne) oder den Status im Modulkasten – ab Akku-Zellen
   0.39.1 ohne Ergebnis „noch offen“, „rechnet …“, „Fehler“ oder „keine Daten“ mit dem Grund im Tooltip.
@@ -446,9 +447,11 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   charge a module holds than the median of the modules in its tower (+ = less charged). **Measured** while charging:
   every cell crosses a small voltage step at about 60 % (3338/3343/3348 mV); where a module's cells cross it later,
   they hold less charge, and the distance in Ah is the lag. Each cell voltage is first corrected by current × the
-  cell's resistance, which the integration **learns by itself** from current steps (at least 2 A between two polls at
-  most 25 s apart, SOC 30–90 %; measuring starts after 100 steps). **Set the polling interval to 20 s for this** – with
-  30–60 s it never learns anything. Between measurements it carries the value forward with the
+  cell's resistance, which the integration **learns by itself** from current steps (at least 2 A between two
+  consecutive polls, SOC 30–90 %; measuring starts after 100 steps). **A polling interval of 20 s is fastest**; from 1.5.0 it also
+  learns at 30–60 s, at 60 s about half as fast (up to 1.4.1 only with polls at most 25 s apart). After a current step the cell
+  voltage keeps settling a little, so the later the next poll, the larger the resistance would seem; this is corrected for
+  (determined on one HVS). With values less often than every 80 s it learns nothing. Between measurements it carries the value forward with the
   balancing minutes; a new measurement is averaged with it. The **range** (± Ah) grows with the days since the
   measurement; no number after 6 weeks without a measurement or after a data gap of more than 2 hours. Only charges
   up to 6 A are measured. **Tested on one HVS only** (grid charging below 5 A in winter); untested on HVM, at
@@ -461,9 +464,8 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   `ohne_ergebnis` (reason per skipped tower, e.g. `keine_zellen`: a module without cell values in the last hour) and
   `hinweis` (`keine_module`: no module sensors in the recorder). From 1.4.1: `abfrage_abstand_s` (per tower, the usual
   spacing of the last polls with current flowing; empty until there are five, and after changing the interval) and
-  `abfrage_abstand_max_s` (25) – if the first is above the second, the sensor cannot learn, and Battery cells 0.51.2 or
-  later gives the reason. With 2 or 3 towers of more than 128 cells each (HVS with 5 modules), reading alone takes that long (calculated, not
-  measured: about 28 and 37 s, because byd_hvs waits 8 s per such tower and Home Assistant pauses 10 s afterwards).
+  `abfrage_abstand_max_s` (80, in 1.4.1 still 25) – if the first is above the second, the sensor cannot learn, and Battery cells
+  0.51.2 or later gives the reason.
   `letzter_lauf` empty = the first run is still due
   (about 3 minutes after enabling). From Battery cells 0.39.1 the card shows "pending", "computing …", "error" or
   "no data" with the reason in the tooltip instead of nothing.
