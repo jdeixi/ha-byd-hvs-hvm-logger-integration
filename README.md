@@ -175,8 +175,9 @@ Akku-Energie; Energiebilanz des Wechselrichters und Smart Meter bestätigen die 
 Wechselrichters sind genauer.
 
 - **Einstellen:** Optionen „Akku geladen – Energiezähler“ und „Akku entladen – Energiezähler“ (beide oder keiner;
-  Energie-Sensoren mit Langzeitstatistik). Fronius GEN24: SunSpec `…_mppt_module_2_lifetime_energy` (geladen) und
-  `…_mppt_module_3_lifetime_energy` (entladen). Gilt, wenn die Integration das Archiv schreibt.
+  Energie-Sensoren mit Langzeitstatistik). Fronius mit fronius_modbus: „Speicher-Ladeenergie gesamt“ (geladen) und
+  „Speicher-Entladeenergie gesamt“ (entladen); mit der Integration „SunSpec“ gehen auch `…_mppt_module_2_lifetime_energy`
+  und `…_mppt_module_3_lifetime_energy` (an einer Anlage verglichen: Stunde für Stunde gleich). Gilt, wenn die Integration das Archiv schreibt.
 - **Prüfung beim Speichern:** Zähler gegen BMS über die letzten 30 Archivtage. Erwartet: Verhältnis 0,8–1,3 (typisch
   1,0–1,1) und höchstens 30 % der Zählerenergie in Stunden, in denen das BMS klar in die andere Richtung arbeitet –
   sonst Fehler im Dialog (vertauscht, falscher Sensor).
@@ -492,8 +493,9 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   Failures show the notification "Battery daily archive failed" and are retried hourly.
 - **Battery energy from the inverter** (from 0.5.0): the BMS can report too little current at low load (on an
   HVS 12.8 up to ~0.08 A at night, ~7 % of the battery energy over a year). Options "Battery charged – energy counter"
-  and "Battery discharged – energy counter" (both or none; Fronius GEN24: SunSpec `…_mppt_module_2_lifetime_energy` and
-  `…_mppt_module_3_lifetime_energy`). Checked against the BMS on saving (30 days); then all archive days are
+  and "Battery discharged – energy counter" (both or none; Fronius with fronius_modbus: "Storage charging lifetime energy"
+  and "Storage discharging lifetime energy"; with the "SunSpec" integration `…_mppt_module_2_lifetime_energy` and
+  `…_mppt_module_3_lifetime_energy` work too – compared on one system, identical hour by hour). Checked against the BMS on saving (30 days); then all archive days are
   recalculated from the counters' hourly statistics, spread within each hour by the BMS power curve. The BMS values
   stay in the index (`ein_b`, `eout_b`). Option "Write daily archive by":
   "Integration" or "Script" (the automation of the archiv package part keeps writing; the button then triggers
