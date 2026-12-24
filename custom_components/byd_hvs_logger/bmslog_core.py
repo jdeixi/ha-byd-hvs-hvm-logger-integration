@@ -255,8 +255,14 @@ def read_export(path):
         except ValueError:
             bad += 1
             continue
+        if len(b) != 23:  # übersetzter Export oder abgeschnittene Zeile (leere Spalte = 0 Bytes, kein ValueError)
+            bad += 1
+            continue
         raw = " ".join(f"{x:02X}" for x in b)
         rows.append((ts.strftime("%Y-%m-%d %H:%M:%S"), code, f[2].strip(), raw, b))
+    if bad and not rows:
+        raise SystemExit(f"{path}: keine Zeile mit den 23 Datenbytes – das ist wohl die übersetzte Datei aus Be Connect („Historical Info“). "
+                         "Bitte die rohe nehmen („Historical Data“). Nichts gespeichert.")
     return rows, bad
 
 
@@ -278,8 +284,7 @@ def store(db, tz, ts, code, event, raw, b, source, now, unit=None, offset=None):
 def cmd_import(args, db, tz):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     total_new = 0
-    for path in args.files:
-        rows, bad = read_export(path)
+    for path, (rows, bad) in [(p, read_export(p)) for p in args.files]:  # erst alle lesen: Taugt eine Datei nicht, wird nichts gespeichert
         new = sum(store(db, tz, ts, code, event, raw, b, "export:" + os.path.basename(path), now) for ts, code, event, raw, b in rows)
         db.commit()
         total_new += new
