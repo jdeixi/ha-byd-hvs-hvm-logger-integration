@@ -324,7 +324,7 @@ ohne Neustart.
     zurück, ohne Neustart.
   - Bis 0.10.0 hingen sie am Gerät der Integration. Nach dem Update wechseln sie beim nächsten Start von selbst das
     Gerät, Entitäts-ID und Statistik bleiben.
-- **Voraussetzung:** byd_hvs mit „Module zusammenfassen“. Gerechnet wird wie in den Vorlagen des Pakets: dieselben
+- **Voraussetzung:** byd_hvs mit „Zelldaten pro Modul aggregieren“. Gerechnet wird wie in den Vorlagen des Pakets: dieselben
   Einheiten, dasselbe Runden, „nicht verfügbar“, sobald weniger als 90 % der Zellen da sind. Neu ist nur: ein Wert je
   Abfrage von byd_hvs statt einer je Modul.
 - **Ohne die Sensoren „Modules“ / „Towers“ (ab 1.0.1):** Sind sie in byd_hvs deaktiviert, zählt die Integration Türme
@@ -352,7 +352,7 @@ nichts.
   | Hinweis | Folge | Lösung |
   |---|---|---|
   | **byd_hvs ist nicht eingerichtet** (oder deaktiviert) | keine Zelldaten, leeres Tagesarchiv, kein eigenes Lesen des BMS-Logs | byd_hvs installieren und hinzufügen |
-  | **Modul-Sensoren fehlen** | die Karte „Akku-Zellen“ zeigt keine Zellen, das Tagesarchiv bleibt leer | in byd_hvs „Module zusammenfassen“ (aggregate_modules) einschalten |
+  | **Modul-Sensoren fehlen** | die Karte „Akku-Zellen“ zeigt keine Zellen, das Tagesarchiv bleibt leer | in byd_hvs „Zelldaten pro Modul aggregieren“ (aggregate_modules) einschalten |
   | **Balancing-Sensor ist deaktiviert** (bei byd_hvs ab Werk so) | Karten und Archiv zeigen nicht, welche Zellen ausgeglichen werden | in byd_hvs den Sensor „Balancing Status“ aktivieren, je Turm einer – oder den Hinweis ignorieren |
   | **Adresse des Akkus fehlt** (ab 0.9.0; nur wenn die Integration das BMS-Log selbst lesen soll) | das BMS-Log wird nicht gelesen | unter „Konfigurieren“ die Adresse eintragen (byd_hvs liefert den Vorschlag) – oder „BMS-Log lesen alle (h)“ auf 0 stellen |
   | **Kennzahl-Sensoren liefern nichts mehr** (ab 0.9.0; ein Sensor aus dem entfernten YAML-Paket steht nur noch im Register) | Karten und Automationen des Pakets bekommen keine Werte | die genannten Sensoren unter Entitäten löschen (ab 0.11.0 führt je ein Link im Hinweis hin) – die Integration legt sie dann selbst an |
@@ -543,7 +543,7 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   the device name comes first (e.g. "BYD Akku Zellen-Spreizung"). Without a byd_hvs device they belong to the
   integration's own device. When byd_hvs is disabled, the four are disabled with its device. When it is enabled again,
   they are back after about 30 s without a restart. After updating from 0.10.0 they move to the battery device at the
-  next start; entity ID and statistics stay the same. Needs byd_hvs with "Aggregate modules"; the values are calculated
+  next start; entity ID and statistics stay the same. Needs byd_hvs with "Aggregate cell data per module"; the values are calculated
   exactly like the package templates (unavailable below 90 % of the cells), once per byd_hvs poll. From 1.0.1, when
   the byd_hvs sensors "Modules" / "Towers" are disabled, the integration counts towers and modules from the module
   sensors (disabled modules count too, the 90 % check stays; without "Module Cell Count" the largest module is the
@@ -556,7 +556,7 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   created itself). The integration then creates them by itself under the same IDs, without a
   restart; history and long-term statistics follow the entity ID and continue.
 - **Tells you what is missing** (from 0.8.0): notices under **Settings → Repairs** when byd_hvs is not set up, when the
-  module sensors are missing ("Aggregate modules" is off in byd_hvs), when the balancing sensor is disabled (the
+  module sensors are missing ("Aggregate cell data per module" is off in byd_hvs), when the balancing sensor is disabled (the
   byd_hvs default) or (from 0.9.0) when the battery address is missing or key-figure sensors of a removed YAML package
   are left orphaned in the registry, or (from 1.0.1) when the byd_hvs sensors "Modules", "Module Cell Count" or, with
   several towers, "Towers" are disabled (the cell warning, the battery control's nominal capacity and the YAML

@@ -1261,7 +1261,7 @@ def _run(out, db, prefix, day, catchup, allow_today, energy=None, logs=None, log
     try:
         layout = discover(con, prefix)
         if not layout:
-            sys.exit(f"Keine Modul-Sensoren sensor.{prefix}_tower_<t>_module_<m> in der Datenbank – byd_hvs mit „Module zusammenfassen“ einrichten.")
+            sys.exit(f"Keine Modul-Sensoren sensor.{prefix}_tower_<t>_module_<m> in der Datenbank – byd_hvs mit „Zelldaten pro Modul aggregieren“ einrichten.")
         done = []
         for d in days:
             r = build(con, d, layout, prefix)

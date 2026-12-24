@@ -6,7 +6,7 @@ leben. Erkannt wird über Plattform und ``unique_id`` (``byd_<Seriennummer>_towe
 ``byd_<Seriennummer>_balancing_status_1``), nicht über den Namen der Entität: der lässt sich umbenennen.
 
 „Lebt“ heißt: byd_hvs hat die Entität in diesem Lauf wirklich angelegt. Ein Eintrag, den es nur noch im Register gibt
-(Zustand mit ``restored``), zählt nicht – so bleibt nach dem Ausschalten von „Module zusammenfassen“ kein falsches
+(Zustand mit ``restored``), zählt nicht – so bleibt nach dem Ausschalten von „Zelldaten pro Modul aggregieren“ kein falsches
 „gefunden“ stehen. Lebt noch gar kein Sensor von byd_hvs (Start, Akku nicht erreichbar), wird nichts beurteilt.
 
 Ab 0.9.0 dazu aus den **eigenen** Einstellungen: Fehlt die Adresse des Akkus, obwohl die Integration das BMS-Log selbst
