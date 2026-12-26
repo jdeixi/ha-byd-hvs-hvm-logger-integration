@@ -33,16 +33,18 @@ _SCHWAERZEN = {CONF_LOGS_DIR, CONF_HOST, CONF_PORT, "host", "ip_address", "port"
 
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
 # Seriennummern: allein im Text (groß) oder als Teil einer Entitäts-ID (dort klein: „sensor.byd_<Nummer>_modules“, B-225).
-# Dieses und die folgenden Muster wie in 2.0 (byd_hvs_manager/diagnostics.py) – nur gemeinsam ändern.
+# Dieses und die folgenden Muster sollen hier und in 2.0 (byd_hvs_manager/diagnostics.py) gleich sein – nur gemeinsam ändern.
 _SERIE = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]{14,}(?![A-Za-z0-9])"
                     r"|(?<=[._])(?=(?:[a-z]*\d){6})[a-z0-9]{14,}(?![A-Za-z0-9])")
-# Volle MAC-Adresse in einer Entitäts-ID, wie bei vielen Steckdosen und Stromzählern (B-231): 12 Hex-Zeichen am Stück oder paarweise
-# mit Unterstrichen, mindestens eine Ziffer
-_MAC = re.compile(r"(?<=[._])(?=[a-f_]*\d)(?:[0-9a-f]{12}|(?:[0-9a-f]{2}_){5}[0-9a-f]{2})(?![A-Za-z0-9])")
+# Volle MAC-Adresse in einer Entitäts-ID, wie bei vielen Steckdosen und Stromzählern (B-231): 12 Hex-Zeichen am Stück mit
+# mindestens einer Ziffer, oder 6 bis 8 Paare mit Unterstrichen, darunter ein Buchstabe (sonst wäre es eher Datum und Uhrzeit)
+_MAC = re.compile(r"(?<=[._])(?:(?=[a-f]*\d)[0-9a-f]{12}|(?=[a-f_]*\d)(?=(?:\d\d_){0,7}(?:[a-f][0-9a-f]|\d[a-f])(?![A-Za-z0-9]))"
+                  r"(?:[0-9a-f]{2}_){5,7}[0-9a-f]{2})(?![A-Za-z0-9])")
 # Andere Kennung eines Geräts: ein ganzer Wortteil mit 10 bis 13 Zeichen, darunter mindestens vier Ziffern, und auf eine Ziffer
-# folgt irgendwo ein Buchstabe. „gen24“, „stecker1plus1pm“, „ladeenergie“ und Wörter mit nur einer Jahreszahl („2026winter“) sind keine.
-# Kürzere (6 bis 8 Zeichen, eine halbe MAC-Adresse) bleiben: Sie sind von gewöhnlichen Namen kaum zu unterscheiden
-_GERAET = re.compile(r"(?<=[._])(?![a-z]*(?:19|20)\d\d[a-z]*(?![a-z0-9]))(?=[a-z0-9]*\d[a-z])(?=(?:[a-z]*\d){4})"
+# folgt irgendwo ein Buchstabe. „gen24“, „stecker1plus1pm“, „ladeenergie“ und „speicher2026“ sind keine; ausgenommen sind Jahreszahl
+# mit Wort („2026winter“) und Typnamen von Shelly („shelly3em63g3“). Kürzere oder solche mit weniger Ziffern bleiben: Sie sind von
+# gewöhnlichen Namen kaum zu unterscheiden
+_GERAET = re.compile(r"(?<=[._])(?!(?:19|20)\d\d[a-z]+(?![a-z0-9])|shelly)(?=[a-z0-9]*\d[a-z])(?=(?:[a-z]*\d){4})"
                      r"[a-z0-9]{10,13}(?![A-Za-z0-9])")
 _ENTITAET = re.compile(r"[a-z_]+\.[a-z0-9_]+")  # ein Text, der nur aus einer Entitäts-ID besteht
 # Entitäts-ID mitten in einem Satz. Nur diese Arten: Sonst träfe es auch Rechnernamen und Abkürzungen
@@ -58,8 +60,9 @@ _BYD_WERTE = ("towers", "modules", "battery_type_string", "bmu_firmware", "bms_f
 
 
 def _sauber(text: Any, weg: tuple[str, ...] = (), namen: tuple[str, ...] = ()) -> Any:
-    """Freien Text bereinigen: bekannte Ordner (``weg``), der Name des Akkus im Netz (``namen``), IP-Adressen,
-    Seriennummern, Pfade."""
+    """Freien Text bereinigen: bekannte Ordner (``weg``), der Name des Akkus im Netz (``namen``), IP-Adressen, Pfade,
+    Kennungen in Entitäts-IDs, Seriennummern. In dieser Reihenfolge: „<Kennung>“ mitten in einem Ordner oder Rechnernamen
+    ließe den Rest davon stehen, mitten in einer Entitäts-ID den Rest der ID."""
     if not isinstance(text, str):
         return text
     for w in sorted((w for w in weg if w), key=len, reverse=True):
@@ -68,8 +71,8 @@ def _sauber(text: Any, weg: tuple[str, ...] = (), namen: tuple[str, ...] = ()) -
     for n in sorted((n for n in namen if n), key=len, reverse=True):
         # als ganzes Wort und ohne Rücksicht auf Groß/Klein: ein Akku namens „byd“ soll „byd_hvs“ nicht zerlegen
         text = re.sub(r"(?<![\w.-])" + re.escape(n) + r"(?::\d+)?(?![\w-])", "<Adresse>", text, flags=re.IGNORECASE)
-    text = _SERIE.sub("<Kennung>", text)
-    return _PFAD.sub("<Pfad>", text)
+    text = _PFAD.sub("<Pfad>", text)
+    return _SERIE.sub("<Kennung>", _kennungen(text))
 
 
 def _tief(o: Any, f: Any) -> Any:
@@ -170,8 +173,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
     weg: list[str] = [str(o.get(CONF_LOGS_DIR) or ""), hass.config.path("")]
     # die Adresse des Akkus (eigene Einstellung, auch eine ungültig gespeicherte) aus Meldungen entfernen
     namen = (adresse.sauber(o.get(CONF_HOST)),)
-    # Entitäts-IDs zuerst: Nach „<Kennung>“ mitten in einer ID bliebe der Rest der ID stehen
-    sauber = lambda t: _sauber(_kennungen(t) if isinstance(t, str) else t, tuple(weg), namen)  # noqa: E731
+    sauber = lambda t: _sauber(t, tuple(weg), namen)  # noqa: E731
     data: dict[str, Any] = {
         "versionen": {},  # unten: eine Entwicklungsfassung von HA („2027.1.0.dev2026…“) sähe aus wie eine Nummer
         "pruefung": {**b.as_dict(), "balancing_aus": [_kennung(e) for e in b.balancing_aus], "kopf_aus": [_kennung(e) for e in b.kopf_aus]},

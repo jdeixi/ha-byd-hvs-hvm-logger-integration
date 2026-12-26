@@ -369,10 +369,10 @@ nichts.
   **Diagnosedaten herunterladen**. Drin stehen: Versionen (diese Integration, byd_hvs, Home Assistant), das Ergebnis der Prüfung, die
   Einstellungen, welche Arten von byd_hvs-Sensoren es gibt, der Zustand von BMS-Log und Tagesarchiv mit der letzten
   Meldung, die Automationen des Pakets (ein/aus, zuletzt ausgelöst) und die Helfer `…akku_…` mit ihrem Zustand.
-  **Nicht drin:** Seriennummer (ab 1.5.3 auch nicht als Teil einer Entitäts-ID), volle MAC-Adressen und ähnlich lange
-  Kennungen anderer Geräte in Entitäts-IDs (ab 1.5.4), Adresse des Akkus (nur, ob eine eingetragen ist), der Ordner der
-  Tageslogs, Namen eigener Automationen, der Inhalt von Text-Helfern. Kurze Kennungen mit 6 bis 8 Zeichen, wie in
-  `sensor.shellyplug_s_…`, bleiben stehen. Sieh die Datei kurz durch, bevor du sie an einen Forenbeitrag oder ein GitHub-Issue hängst.
+  **Nicht drin:** Seriennummer (ab 1.5.3 auch nicht als Teil einer Entitäts-ID), volle MAC-Adressen und die meisten
+  ähnlich langen Kennungen anderer Geräte in Entitäts-IDs (ab 1.5.4), Adresse des Akkus (nur, ob eine eingetragen ist), der Ordner der
+  Tageslogs, Namen eigener Automationen, der Inhalt von Text-Helfern. Kurze Kennungen, wie die 6 Zeichen in
+  `sensor.shellyplug_s_…`, und solche mit wenigen Ziffern können stehen bleiben. Sieh die Datei kurz durch, bevor du sie an einen Forenbeitrag oder ein GitHub-Issue hängst.
 - **Was sie (noch) nicht meldet:** veraltete oder doppelt geladene Karten, ältere Blueprints und fehlende Helfer. Das
   sieht die Integration nicht sicher; die Karten zeigen fehlende Helfer selbst.
 
@@ -569,9 +569,10 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   check (✓ found, ✗ missing, – cannot be checked yet). **Download diagnostics** (⋮ on the integration page) gives a
   file for a forum post or GitHub issue: versions, the check result, settings, the kinds of byd_hvs sensors, the state
   of BMS log and daily archive, the package's automations and `…akku_…` helpers. It contains no serial number
-  (from 1.5.3 not as part of an entity ID either), no full MAC addresses or similarly long identifiers of other devices
-  in entity IDs (from 1.5.4), no battery address (only whether one is set), no daily-log folder, no names of your own
-  automations and no content of text helpers. Short identifiers of 6 to 8 characters, as in `sensor.shellyplug_s_…`, remain, so have a quick look at the file before posting it. The
+  (from 1.5.3 not as part of an entity ID either), no full MAC addresses and hardly any similarly long identifiers of
+  other devices in entity IDs (from 1.5.4), no battery address (only whether one is set), no daily-log folder, no names of your own
+  automations and no content of text helpers. Short identifiers, such as the 6 characters in `sensor.shellyplug_s_…`, and
+  those with few digits may remain, so have a quick look at the file before posting it. The
   integration only reads; it never changes anything.
 - **Daily archive** for "Play back a day" and the **BMS event log** are served from `/config/byd_hvs_logger/` **only to
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`
