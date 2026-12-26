@@ -4,9 +4,10 @@
 Die Datei ist dafür gedacht, sie in einem Forum oder einem GitHub-Issue anzuhängen. Deshalb steht nichts Persönliches
 drin: keine Seriennummer, keine Adresse des Akkus (ab 0.9.0 eine eigene Einstellung – hier steht nur, ob sie gesetzt
 ist), kein Ordner, keine Namen von Automationen, kein Inhalt von Text-Helfern. Meldungen in freiem Text werden vorher
-bereinigt (``_sauber``); von den gewählten Energiezählern steht die Entitäts-ID drin, lange Ziffernfolgen (mögliche
-Seriennummer des Wechselrichters) sind entfernt. Zum Schluss geht ``_sauber`` über jeden Text der Datei (ab 1.5.3): Die
-Prüfung nennt abgeschaltete Sensoren von byd_hvs mit ihrer Entitäts-ID, und die kann die Seriennummer enthalten (B-225).
+bereinigt (``_sauber``); Entitäts-IDs, etwa von den gewählten Energiezählern, stehen ohne Seriennummern, Gerätekennungen
+und lange Ziffernfolgen drin (``_kennung``). Zum Schluss geht beides über jeden Text der Datei (ab 1.5.3 bzw. 1.5.4): Die
+Prüfung nennt abgeschaltete Sensoren von byd_hvs mit ihrer Entitäts-ID, und die kann die Seriennummer enthalten (B-225),
+ein Fehlertext kann eine ID mitten im Satz nennen (B-231).
 """
 
 from __future__ import annotations
@@ -32,9 +33,21 @@ _SCHWAERZEN = {CONF_LOGS_DIR, CONF_HOST, CONF_PORT, "host", "ip_address", "port"
 
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
 # Seriennummern: allein im Text (groß) oder als Teil einer Entitäts-ID (dort klein: „sensor.byd_<Nummer>_modules“, B-225).
-# Dasselbe Muster wie in 2.0 (byd_hvs_manager/diagnostics.py) – nur gemeinsam ändern.
+# Dieses und die folgenden Muster wie in 2.0 (byd_hvs_manager/diagnostics.py) – nur gemeinsam ändern.
 _SERIE = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]{14,}(?![A-Za-z0-9])"
                     r"|(?<=[._])(?=(?:[a-z]*\d){6})[a-z0-9]{14,}(?![A-Za-z0-9])")
+# Volle MAC-Adresse in einer Entitäts-ID, wie bei vielen Steckdosen und Stromzählern (B-231): 12 Hex-Zeichen am Stück oder paarweise
+# mit Unterstrichen, mindestens eine Ziffer
+_MAC = re.compile(r"(?<=[._])(?=[a-f_]*\d)(?:[0-9a-f]{12}|(?:[0-9a-f]{2}_){5}[0-9a-f]{2})(?![A-Za-z0-9])")
+# Andere Kennung eines Geräts: ein ganzer Wortteil mit 10 bis 13 Zeichen, darunter mindestens vier Ziffern, und auf eine Ziffer
+# folgt irgendwo ein Buchstabe. „gen24“, „stecker1plus1pm“, „ladeenergie“ und Wörter mit nur einer Jahreszahl („2026winter“) sind keine.
+# Kürzere (6 bis 8 Zeichen, eine halbe MAC-Adresse) bleiben: Sie sind von gewöhnlichen Namen kaum zu unterscheiden
+_GERAET = re.compile(r"(?<=[._])(?![a-z]*(?:19|20)\d\d[a-z]*(?![a-z0-9]))(?=[a-z0-9]*\d[a-z])(?=(?:[a-z]*\d){4})"
+                     r"[a-z0-9]{10,13}(?![A-Za-z0-9])")
+_ENTITAET = re.compile(r"[a-z_]+\.[a-z0-9_]+")  # ein Text, der nur aus einer Entitäts-ID besteht
+# Entitäts-ID mitten in einem Satz. Nur diese Arten: Sonst träfe es auch Rechnernamen und Abkürzungen
+_ID_IM_SATZ = re.compile(r"\b(?:automation|binary_sensor|button|input_[a-z]+|number|script|select|sensor|switch|timer)"
+                         r"\.[a-z0-9_]+")
 _ZAHL = re.compile(r"-?\d+\.\d+")  # „3.4499999999999997“ (Rundungsrest eines Helfers) ist keine Nummer
 _PFAD = re.compile(r"(?<![\w.])/(?:[\w.@-]+/)+[\w.@-]*")  # mindestens zwei Ebenen: /share/x, /config/y.db
 _HELFER = re.compile(r"^(input_select|input_boolean|input_number|input_datetime|input_text|timer)\.akku_\w+$")
@@ -69,8 +82,15 @@ def _tief(o: Any, f: Any) -> Any:
 
 
 def _kennung(entity_id: Any) -> Any:
-    """Entitäts-ID ohne Seriennummer und ohne lange Ziffernfolgen (eine geteilte Nummer: „…_abc123_2103260012_…“)."""
-    return re.sub(r"\d{6,}", "<Nr>", _SERIE.sub("<Kennung>", entity_id)) if isinstance(entity_id, str) else entity_id
+    """Entitäts-ID ohne Seriennummer, Gerätekennung und lange Ziffernfolgen (eine geteilte Nummer: „…_abc123_2103260012_…“)."""
+    if not isinstance(entity_id, str):
+        return entity_id
+    return re.sub(r"\d{6,}", "<Nr>", _GERAET.sub("<Kennung>", _MAC.sub("<Kennung>", _SERIE.sub("<Kennung>", entity_id))))
+
+
+def _kennungen(text: str) -> str:
+    """``_kennung`` auf einen Text, der eine Entitäts-ID ist, sonst auf jede, die darin vorkommt."""
+    return _kennung(text) if _ENTITAET.fullmatch(text) else _ID_IM_SATZ.sub(lambda m: _kennung(m[0]), text)
 
 
 def _zeit(dt) -> str | None:
@@ -132,7 +152,12 @@ def _helfer(hass: HomeAssistant) -> dict[str, str]:
     for st in hass.states.async_all():
         if not _HELFER.match(st.entity_id):
             continue
-        out[_kennung(st.entity_id)] = (f"Text, {len(st.state)} Zeichen" if st.entity_id.startswith("input_text.") else st.state)
+        name = k = _kennung(st.entity_id)
+        n = 1
+        while name in out:  # zwei Helfer, die sich nur in der Kennung unterscheiden
+            n += 1
+            name = f"{k} ({n})"
+        out[name] = (f"Text, {len(st.state)} Zeichen" if st.entity_id.startswith("input_text.") else st.state)
     return dict(sorted(out.items()))
 
 
@@ -145,7 +170,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
     weg: list[str] = [str(o.get(CONF_LOGS_DIR) or ""), hass.config.path("")]
     # die Adresse des Akkus (eigene Einstellung, auch eine ungültig gespeicherte) aus Meldungen entfernen
     namen = (adresse.sauber(o.get(CONF_HOST)),)
-    sauber = lambda t: _sauber(t, tuple(weg), namen)  # noqa: E731
+    # Entitäts-IDs zuerst: Nach „<Kennung>“ mitten in einer ID bliebe der Rest der ID stehen
+    sauber = lambda t: _sauber(_kennungen(t) if isinstance(t, str) else t, tuple(weg), namen)  # noqa: E731
     data: dict[str, Any] = {
         "versionen": {},  # unten: eine Entwicklungsfassung von HA („2027.1.0.dev2026…“) sähe aus wie eine Nummer
         "pruefung": {**b.as_dict(), "balancing_aus": [_kennung(e) for e in b.balancing_aus], "kopf_aus": [_kennung(e) for e in b.kopf_aus]},
@@ -192,7 +218,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             # je Sensor: „integration“ oder wem die feste ID sonst gehört; dazu nur Zahlen (Türme, Module, Zellen)
             data["kennzahlen"] = rt.kennzahlen.diagnose()
     # über alles, nicht nur über die Meldungen oben (ab 1.5.3): „pruefung“ nennt Sensoren mit ihrer ID, „modul_rueckstand“
-    # den Fehlertext des Recorders
+    # den Fehlertext des Recorders; ab 1.5.4 auch Entitäts-IDs mitten in einem Satz
     data = _tief(data, sauber)
     data = async_redact_data(data, _SCHWAERZEN)
     data["versionen"] = {"byd_hvs_logger": await _version(hass, DOMAIN), "byd_hvs": await _version(hass, BYD_DOMAIN),
