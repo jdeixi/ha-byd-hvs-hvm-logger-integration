@@ -7,7 +7,8 @@ ist), kein Ordner, keine Namen von Automationen, kein Inhalt von Text-Helfern. M
 bereinigt (``_sauber``); Entitäts-IDs, etwa von den gewählten Energiezählern, stehen ohne Seriennummern, Gerätekennungen
 und lange Ziffernfolgen drin (``_kennung``). Zum Schluss geht beides über jeden Text der Datei (ab 1.5.3 bzw. 1.5.4): Die
 Prüfung nennt abgeschaltete Sensoren von byd_hvs mit ihrer Entitäts-ID, und die kann die Seriennummer enthalten (B-225),
-ein Fehlertext kann eine ID mitten im Satz nennen (B-231).
+ein Fehlertext kann eine ID mitten im Satz nennen (B-231). Ab 1.5.5 auch ohne Rechner- und Benutzernamen einer Datenbank im
+Netz und ohne Ordner in Fehlern des Paket-Skripts (B-235).
 """
 
 from __future__ import annotations
@@ -56,10 +57,46 @@ _PFAD = re.compile(r"(?<![\w.])/(?:[\w.@-]+/)+[\w.@-]*")  # mindestens zwei Eben
 # Ordner der Tageslogs in den Meldungen von archiv_core (B-234). An der Meldung erkannt, nicht nur an der Einstellung (_ordner): Die
 # letzte Meldung nennt den früheren Ordner noch, wenn das Feld geleert oder geändert ist, und schreibt das Paket-Skript, kennt die
 # Integration ihn gar nicht. _SPEICHER: Einhängepunkt darüber, auch hinter einem Link. _DATEI: Schreibfehler, dort steht der Pfad in
-# Anführungszeichen und mit Sonderzeichen in Python-Schreibweise („\xa0“)
-_ZIEL = re.compile(r"(?<=Zielordner )/.+?(?= (?:liegt unter www|lag bisher auf dem|fehlt \(|ist nicht beschreibbar)|$)")
-_SPEICHER = re.compile(r"(?<=eingebundenen Speicher )/.+?(?=, der jetzt nicht da ist|$)")
-_DATEI = re.compile(r"(?<=['\"])/[^\n]*?/(?=\d{8}_(?:BATT|BYD_BMS))")
+# Anführungszeichen und mit Sonderzeichen in Python-Schreibweise („\xa0“). Bis zum letzten Ende der Meldung, nicht bis zum ersten:
+# Der Ordner kann selbst „ fehlt (“ heißen oder mit einem Datum wie eine Datei beginnen (B-235). Deshalb erst _SPEICHER, dann _ZIEL
+_ZIEL = re.compile(r"(?<=Zielordner )/(?:.*(?= (?:liegt unter www|lag bisher auf dem|fehlt \(|ist nicht beschreibbar))|.*)", re.S)
+_SPEICHER = re.compile(r"(?<=eingebundenen Speicher )/(?:.*(?=, der jetzt nicht da ist)|.*)", re.S)
+_DATEI = re.compile(r"(?<=(['\"]))/(?:(?:\\.|(?!\1)[^\\\n])*?/)??(?=\d{8}_(?:BATT|BYD_BMS\d\w*)\.log(?:\.tmp)?\1)")
+# Jeder andere Pfad in Anführungszeichen, auch mit Leerzeichen und Sonderzeichen (_PFAD endet dort). Nur Orte im
+# Konfigurationsordner in der Form, wie Paket, Integration und Home Assistant sie benutzen (_EIGEN, ohne den Ordner davor), bleiben
+# lesbar: „…byd_hvs_logger/archiv/index.json“ hilft bei der Fehlersuche
+_ZITAT = re.compile(r"(['\"])(/(?:\\.|(?!\1)[^\\\n])*)\1")
+_EIGEN = re.compile(r"(?:byd_hvs_logger(?:/(?:archiv|bmslog))?|scripts)(?:/\.?\w+\.(?:json|db|lock|py)(?:\.(?:lock|tmp))?)?"
+                    r"|custom_components(?:/byd_hvs(?:_logger)?(?:/[\w.]+)*)?|\.storage(?:/(?:byd_hvs_logger[\w.]*|core\.config))?"
+                    r"|(?:home-assistant_v2|byd_bmslog)\.db(?:[.-]\w+)*|akku_archiv\.py|configuration\.yaml")
+# Tagesarchiv durch das Paket-Skript (B-235). _BEFEHL: Bricht shell_command ab, nennt HA den Befehl, wie er in der YAML-Datei steht,
+# samt „--logs <Ordner>“. _ARGUMENTE: Mit fehlenden Anführungszeichen oder einem Tippfehler nennt das Skript den Ordner oder den Rest
+# davon. Von beiden bleiben nur die Namen der bekannten Optionen (_OPTION); „--…“ am Anfang steht für eine, die es so nicht gibt.
+# _VORLAGE, _SHELL: Mit falschen Anführungszeichen oder „&“ im Ordner nennt schon Jinja oder die Shell ein Stück davon. _SPERRE:
+# neben den Meldungen oben der einzige Pfad des Skripts ohne Anführungszeichen
+_BEFEHL = re.compile(r"(?<=command: `).*(?=`)", re.S)
+_ARGUMENTE = re.compile(r"(?<=ambiguous option: )[^\n]+(?= could match )"
+                        r"|(?:(?<=unrecognized arguments: )|(?<=invalid int value: )|(?<=ignored explicit argument ))[^\n]+")
+_OPTION = re.compile(r"(?<![\w-])--(?:…|(?:energy-(?:in|out|check)|logs(?:-today)?|catchup|day|out|db|prefix|tz|version)(?![\w-]))")
+_VORLAGE = re.compile(r"\b(Template\w*Error|UndefinedError): ([^\n]+)")
+_SHELL = re.compile(r"((?:^|Fehler: )(?:/[\w.-]+)*/\w*sh: )(?!(?:(?:line )?\d+: )?python[\d.]*: )([^\n]+)", re.M)
+_SPERRE = re.compile(r"(?<=Sperrdatei )(?!…).*(?= lässt sich nicht anlegen)", re.S)
+# Fehler einer Datenbank im Netz (MariaDB, PostgreSQL) nennen Rechner und Benutzer (B-235): Nur Art und Nummer bleiben, bei PostgreSQL
+# (keine Nummer) der Grund, und was hinter dem Hinweis von SQLAlchemy steht. Schon bereinigte Texte lassen _DB und _SPERRE stehen
+# (_sauber läuft zweimal)
+_DB = re.compile(r"(\((?:MySQLdb|pymysql|aiomysql|psycopg2?|asyncpg)[\w.]*\))(?! (?:\(\d+, )?…)"
+                 r"( \(\d+,)?(.*?)(?:\(Background on this error at: \S*?\)|\Z)", re.S)
+# Fester Wortlaut, der bei _DB, _SHELL und _VORLAGE hinter „…“ stehen bleibt, nie freier Text. Der Container von Home Assistant hat
+# eigene Texte (musl, busybox: „Host is unreachable“, „syntax error: …“), am 26.12.2026 dort abgelesen
+_GRUND = re.compile(r"Connection (?:refused|timed out|reset by peer)|Operation timed out|No route to host|Host is unreachable"
+                    r"|Network (?:is )?unreachable|timeout expired|password authentication failed|no pg_hba\.conf entry"
+                    r"|could not translate host name|Name or service not known|Name does not resolve|too many clients already"
+                    r"|remaining connection slots are reserved|SSL SYSCALL error: EOF detected"
+                    r"|(?:server closed the connection|SSL connection has been closed) unexpectedly|the connection is closed"
+                    r"|the database system is (?:starting up|shutting down|in recovery mode)|terminating connection"
+                    r"|statement timeout|does not exist|No such file or directory|no such file|not found|Permission denied"
+                    r"|[Ss]yntax error(?:: [Uu]nterminated quoted string)?|No filter named|[Uu]nexpected end of template"
+                    r"|expected token|unexpected char|is undefined")
 _HELFER = re.compile(r"^(input_select|input_boolean|input_number|input_datetime|input_text|timer)\.akku_\w+$")
 _PAKET_AUTO = re.compile(r"^automation\.(akku|byd)_\w+$")
 _PAKET_BP = re.compile(r"(^|/)((fronius_|byd_)?akku_\w+)\.yaml$")
@@ -68,12 +105,30 @@ _BYD_WERTE = ("towers", "modules", "battery_type_string", "bmu_firmware", "bms_f
 
 
 def _sauber(text: Any, weg: tuple[str, ...] = (), namen: tuple[str, ...] = ()) -> Any:
-    """Freien Text bereinigen: bekannte Ordner (``weg``), der Name des Akkus im Netz (``namen``), IP-Adressen, Pfade,
-    Kennungen in Entitäts-IDs, Seriennummern. In dieser Reihenfolge: „<Kennung>“ mitten in einem Ordner oder Rechnernamen
+    """Freien Text bereinigen: Datenbank im Netz, Befehle des Paket-Skripts, Ordner in den Meldungen des Tagesarchivs, Pfade in
+    Anführungszeichen, bekannte Ordner (``weg``), der Name des Akkus im Netz (``namen``), IP-Adressen, Pfade, Kennungen in
+    Entitäts-IDs, Seriennummern. In dieser Reihenfolge: „<Kennung>“ mitten in einem Ordner oder Rechnernamen
     ließe den Rest davon stehen, mitten in einer Entitäts-ID den Rest der ID."""
     if not isinstance(text, str):
         return text
-    text = _DATEI.sub("…/", _SPEICHER.sub("…", _ZIEL.sub("…", text)))
+
+    def eigen(p: str) -> bool:  # bekannter Ort direkt in einem Ordner aus weg (Konfigurationsordner)
+        return p == "/" or any(w.endswith("/") and p.startswith(w) and _EIGEN.fullmatch(p[len(w):]) for w in weg if w)
+
+    def grund(t: str) -> str:
+        return " ".join(["…", *_GRUND.findall(t)[:1]])
+
+    def optionen(m: re.Match) -> str:
+        fremd = m[0].startswith(("-", "–")) and not _OPTION.match(m[0])
+        return " ".join(["…", *(["--…"] if fremd else []), *_OPTION.findall(m[0])])
+
+    text = _DB.sub(lambda m: f"{m[1]}{m[2]} …)" if m[2] else f"{m[1]} {grund(m[3])}", text)
+    text = _ARGUMENTE.sub(optionen, _BEFEHL.sub(optionen, text))
+    text = _VORLAGE.sub(lambda m: f"{m[1]}: {grund(m[2])}", text)
+    text = _SHELL.sub(lambda m: m[1] + grund(m[2]), text)
+    text = _SPERRE.sub(lambda m: m[0] if eigen(m[0]) else "…", text)
+    text = _DATEI.sub("…/", _ZIEL.sub("…", _SPEICHER.sub("…", text)))
+    text = _ZITAT.sub(lambda m: m[0] if eigen(m[2]) else f"{m[1]}<Pfad>{m[1]}", text)
     for w in sorted((w for w in weg if w), key=len, reverse=True):
         text = text.replace(w, "…")
     text = _IP.sub("<Adresse>", text)  # samt Port
