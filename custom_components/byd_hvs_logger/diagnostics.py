@@ -12,6 +12,7 @@ ein Fehlertext kann eine ID mitten im Satz nennen (B-231).
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -52,6 +53,13 @@ _ID_IM_SATZ = re.compile(r"\b(?:automation|binary_sensor|button|input_[a-z]+|num
                          r"\.[a-z0-9_]+")
 _ZAHL = re.compile(r"-?\d+\.\d+")  # „3.4499999999999997“ (Rundungsrest eines Helfers) ist keine Nummer
 _PFAD = re.compile(r"(?<![\w.])/(?:[\w.@-]+/)+[\w.@-]*")  # mindestens zwei Ebenen: /share/x, /config/y.db
+# Ordner der Tageslogs in den Meldungen von archiv_core (B-234). An der Meldung erkannt, nicht nur an der Einstellung (_ordner): Die
+# letzte Meldung nennt den früheren Ordner noch, wenn das Feld geleert oder geändert ist, und schreibt das Paket-Skript, kennt die
+# Integration ihn gar nicht. _SPEICHER: Einhängepunkt darüber, auch hinter einem Link. _DATEI: Schreibfehler, dort steht der Pfad in
+# Anführungszeichen und mit Sonderzeichen in Python-Schreibweise („\xa0“)
+_ZIEL = re.compile(r"(?<=Zielordner )/.+?(?= (?:liegt unter www|lag bisher auf dem|fehlt \(|ist nicht beschreibbar)|$)")
+_SPEICHER = re.compile(r"(?<=eingebundenen Speicher )/.+?(?=, der jetzt nicht da ist|$)")
+_DATEI = re.compile(r"(?<=['\"])/[^\n]*?/(?=\d{8}_(?:BATT|BYD_BMS))")
 _HELFER = re.compile(r"^(input_select|input_boolean|input_number|input_datetime|input_text|timer)\.akku_\w+$")
 _PAKET_AUTO = re.compile(r"^automation\.(akku|byd)_\w+$")
 _PAKET_BP = re.compile(r"(^|/)((fronius_|byd_)?akku_\w+)\.yaml$")
@@ -65,6 +73,7 @@ def _sauber(text: Any, weg: tuple[str, ...] = (), namen: tuple[str, ...] = ()) -
     ließe den Rest davon stehen, mitten in einer Entitäts-ID den Rest der ID."""
     if not isinstance(text, str):
         return text
+    text = _DATEI.sub("…/", _SPEICHER.sub("…", _ZIEL.sub("…", text)))
     for w in sorted((w for w in weg if w), key=len, reverse=True):
         text = text.replace(w, "…")
     text = _IP.sub("<Adresse>", text)  # samt Port
@@ -73,6 +82,14 @@ def _sauber(text: Any, weg: tuple[str, ...] = (), namen: tuple[str, ...] = ()) -
         text = re.sub(r"(?<![\w.-])" + re.escape(n) + r"(?::\d+)?(?![\w-])", "<Adresse>", text, flags=re.IGNORECASE)
     text = _PFAD.sub("<Pfad>", text)
     return _SERIE.sub("<Kennung>", _kennungen(text))
+
+
+def _ordner(einstellung: Any) -> tuple[str, ...]:
+    """Der Ordner für die Tageslogs, wie er gespeichert ist und wie ihn die Meldungen nennen (``archiv_core.logs_target``:
+    ohne „/“ am Ende). Sonst bliebe bei einem Ordner mit Leerzeichen ein Teil des Namens stehen (B-234)."""
+    p = str(einstellung or "").strip()
+    formen = dict.fromkeys((p, os.path.abspath(os.path.expanduser(p)))) if p else ()
+    return tuple(x for x in formen if x.strip("/"))  # nie „/“ allein, auch nicht aus „/share/..“
 
 
 def _tief(o: Any, f: Any) -> Any:
@@ -170,7 +187,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
     o = entry.options
     b = pruefung.pruefen(hass)
     stehen = {k: ir.async_get(hass).async_get_issue(DOMAIN, k) for k in pruefung.HINWEISE}
-    weg: list[str] = [str(o.get(CONF_LOGS_DIR) or ""), hass.config.path("")]
+    weg: list[str] = [*_ordner(o.get(CONF_LOGS_DIR)), hass.config.path("")]
     # die Adresse des Akkus (eigene Einstellung, auch eine ungültig gespeicherte) aus Meldungen entfernen
     namen = (adresse.sauber(o.get(CONF_HOST)),)
     sauber = lambda t: _sauber(t, tuple(weg), namen)  # noqa: E731
