@@ -5,7 +5,8 @@ Die Datei ist dafür gedacht, sie in einem Forum oder einem GitHub-Issue anzuhä
 drin: keine Seriennummer, keine Adresse des Akkus (ab 0.9.0 eine eigene Einstellung – hier steht nur, ob sie gesetzt
 ist), kein Ordner, keine Namen von Automationen, kein Inhalt von Text-Helfern. Meldungen in freiem Text werden vorher
 bereinigt (``_sauber``); von den gewählten Energiezählern steht die Entitäts-ID drin, lange Ziffernfolgen (mögliche
-Seriennummer des Wechselrichters) sind entfernt.
+Seriennummer des Wechselrichters) sind entfernt. Zum Schluss geht ``_sauber`` über jeden Text der Datei (ab 1.5.3): Die
+Prüfung nennt abgeschaltete Sensoren von byd_hvs mit ihrer Entitäts-ID, und die kann die Seriennummer enthalten (B-225).
 """
 
 from __future__ import annotations
@@ -30,7 +31,11 @@ _SCHWAERZEN = {CONF_LOGS_DIR, CONF_HOST, CONF_PORT, "host", "ip_address", "port"
                "title", "unique_id"}
 
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
-_SERIE = re.compile(r"\b[A-Z0-9]{14,}\b")
+# Seriennummern: allein im Text (groß) oder als Teil einer Entitäts-ID (dort klein: „sensor.byd_<Nummer>_modules“, B-225).
+# Dasselbe Muster wie in 2.0 (byd_hvs_manager/diagnostics.py) – nur gemeinsam ändern.
+_SERIE = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]{14,}(?![A-Za-z0-9])"
+                    r"|(?<=[._])(?=(?:[a-z]*\d){6})[a-z0-9]{14,}(?![A-Za-z0-9])")
+_ZAHL = re.compile(r"-?\d+\.\d+")  # „3.4499999999999997“ (Rundungsrest eines Helfers) ist keine Nummer
 _PFAD = re.compile(r"(?<![\w.])/(?:[\w.@-]+/)+[\w.@-]*")  # mindestens zwei Ebenen: /share/x, /config/y.db
 _HELFER = re.compile(r"^(input_select|input_boolean|input_number|input_datetime|input_text|timer)\.akku_\w+$")
 _PAKET_AUTO = re.compile(r"^automation\.(akku|byd)_\w+$")
@@ -54,9 +59,18 @@ def _sauber(text: Any, weg: tuple[str, ...] = (), namen: tuple[str, ...] = ()) -
     return _PFAD.sub("<Pfad>", text)
 
 
+def _tief(o: Any, f: Any) -> Any:
+    """``f`` auf jeden Text in ``o`` anwenden (Wörterbücher, Listen); Schlüssel und reine Kommazahlen bleiben."""
+    if isinstance(o, dict):
+        return {k: _tief(v, f) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_tief(v, f) for v in o]
+    return f(o) if isinstance(o, str) and not _ZAHL.fullmatch(o) else o
+
+
 def _kennung(entity_id: Any) -> Any:
-    """Entitäts-ID eines gewählten Zählers – ohne lange Ziffernfolgen."""
-    return re.sub(r"\d{6,}", "<Nr>", entity_id) if isinstance(entity_id, str) else entity_id
+    """Entitäts-ID ohne Seriennummer und ohne lange Ziffernfolgen (eine geteilte Nummer: „…_abc123_2103260012_…“)."""
+    return re.sub(r"\d{6,}", "<Nr>", _SERIE.sub("<Kennung>", entity_id)) if isinstance(entity_id, str) else entity_id
 
 
 def _zeit(dt) -> str | None:
@@ -107,7 +121,7 @@ def _automationen(hass: HomeAssistant) -> list[dict[str, Any]]:
             continue
         lt = st.attributes.get("last_triggered")
         out.append({"blueprint": f"{m.group(2)}.yaml" if m else None,
-                    "entity_id": st.entity_id if eigen else "(eigener Name)", "zustand": st.state,
+                    "entity_id": _kennung(st.entity_id) if eigen else "(eigener Name)", "zustand": st.state,
                     "zuletzt_ausgeloest": lt.isoformat(timespec="seconds") if hasattr(lt, "isoformat") else (str(lt) if lt else None)})
     return sorted(out, key=lambda a: (a["blueprint"] or "", a["entity_id"]))
 
@@ -118,7 +132,7 @@ def _helfer(hass: HomeAssistant) -> dict[str, str]:
     for st in hass.states.async_all():
         if not _HELFER.match(st.entity_id):
             continue
-        out[st.entity_id] = (f"Text, {len(st.state)} Zeichen" if st.entity_id.startswith("input_text.") else st.state)
+        out[_kennung(st.entity_id)] = (f"Text, {len(st.state)} Zeichen" if st.entity_id.startswith("input_text.") else st.state)
     return dict(sorted(out.items()))
 
 
@@ -133,9 +147,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
     namen = (adresse.sauber(o.get(CONF_HOST)),)
     sauber = lambda t: _sauber(t, tuple(weg), namen)  # noqa: E731
     data: dict[str, Any] = {
-        "versionen": {"byd_hvs_logger": await _version(hass, DOMAIN), "byd_hvs": await _version(hass, BYD_DOMAIN),
-                      "home_assistant": HA_VERSION, "sprache": hass.config.language},
-        "pruefung": b.as_dict(),
+        "versionen": {},  # unten: eine Entwicklungsfassung von HA („2027.1.0.dev2026…“) sähe aus wie eine Nummer
+        "pruefung": {**b.as_dict(), "balancing_aus": [_kennung(e) for e in b.balancing_aus], "kopf_aus": [_kennung(e) for e in b.kopf_aus]},
         "hinweise": {"gemeldet": sorted(k for k, i in stehen.items() if i is not None and i.active),
                      "ignoriert": sorted(k for k, i in stehen.items() if i is not None and i.active and i.dismissed_version),
                      "nach_pruefung": sorted(pruefung.hinweise(b))},
@@ -178,7 +191,12 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         if getattr(rt, "kennzahlen", None) is not None:
             # je Sensor: „integration“ oder wem die feste ID sonst gehört; dazu nur Zahlen (Türme, Module, Zellen)
             data["kennzahlen"] = rt.kennzahlen.diagnose()
+    # über alles, nicht nur über die Meldungen oben (ab 1.5.3): „pruefung“ nennt Sensoren mit ihrer ID, „modul_rueckstand“
+    # den Fehlertext des Recorders
+    data = _tief(data, sauber)
     data = async_redact_data(data, _SCHWAERZEN)
+    data["versionen"] = {"byd_hvs_logger": await _version(hass, DOMAIN), "byd_hvs": await _version(hass, BYD_DOMAIN),
+                         "home_assistant": HA_VERSION, "sprache": hass.config.language}
     # erst danach: die Arten heißen wie die Sensoren (auch „serial_number“) und sind nur Zahlen
     data["byd_hvs"] = _byd(hass)
     return data

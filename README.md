@@ -369,7 +369,7 @@ nichts.
   **Diagnosedaten herunterladen**. Drin stehen: Versionen (diese Integration, byd_hvs, Home Assistant), das Ergebnis der Prüfung, die
   Einstellungen, welche Arten von byd_hvs-Sensoren es gibt, der Zustand von BMS-Log und Tagesarchiv mit der letzten
   Meldung, die Automationen des Pakets (ein/aus, zuletzt ausgelöst) und die Helfer `…akku_…` mit ihrem Zustand.
-  **Nicht drin:** Seriennummer, Adresse des Akkus (nur, ob eine eingetragen ist), der Ordner der Tageslogs, Namen eigener Automationen, der Inhalt von
+  **Nicht drin:** Seriennummer (ab 1.5.3 auch nicht als Teil einer Entitäts-ID), Adresse des Akkus (nur, ob eine eingetragen ist), der Ordner der Tageslogs, Namen eigener Automationen, der Inhalt von
   Text-Helfern. Die Datei kannst du so an einen Forenbeitrag oder ein GitHub-Issue hängen.
 - **Was sie (noch) nicht meldet:** veraltete oder doppelt geladene Karten, ältere Blueprints und fehlende Helfer. Das
   sieht die Integration nicht sicher; die Karten zeigen fehlende Helfer selbst.
@@ -566,8 +566,8 @@ Small companion integration for the **[HA BYD HVS/HVM Logger](https://github.com
   about missing sensors. The setup dialog and "Configure" show the same
   check (✓ found, ✗ missing, – cannot be checked yet). **Download diagnostics** (⋮ on the integration page) gives a
   file for a forum post or GitHub issue: versions, the check result, settings, the kinds of byd_hvs sensors, the state
-  of BMS log and daily archive, the package's automations and `…akku_…` helpers. It contains no serial number, no
-  battery address (only whether one is set), no daily-log folder, no names of your own automations and no content of text helpers. The
+  of BMS log and daily archive, the package's automations and `…akku_…` helpers. It contains no serial number
+  (from 1.5.3 not as part of an entity ID either), no battery address (only whether one is set), no daily-log folder, no names of your own automations and no content of text helpers. The
   integration only reads; it never changes anything.
 - **Daily archive** for "Play back a day" and the **BMS event log** are served from `/config/byd_hvs_logger/` **only to
   logged-in users** (`/api/byd_hvs_logger/archiv/<file>`, `/api/byd_hvs_logger/bmslog`). Nothing lives in `/config/www`
