@@ -35,7 +35,7 @@ _SCHWAERZEN = {CONF_LOGS_DIR, CONF_HOST, CONF_PORT, "host", "ip_address", "port"
 
 _IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
 # Seriennummern: allein im Text (groß) oder als Teil einer Entitäts-ID (dort klein: „sensor.byd_<Nummer>_modules“, B-225).
-# Dieses und die folgenden Muster sollen hier und in 2.0 (byd_hvs_manager/diagnostics.py) gleich sein – nur gemeinsam ändern.
+# Dieses und die folgenden Muster gibt es auch in 2.0 (byd_hvs_manager/diagnostics.py): Änderungen immer dorthin weitergeben.
 _SERIE = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]{14,}(?![A-Za-z0-9])"
                     r"|(?<=[._])(?=(?:[a-z]*\d){6})[a-z0-9]{14,}(?![A-Za-z0-9])")
 # Volle MAC-Adresse in einer Entitäts-ID, wie bei vielen Steckdosen und Stromzählern (B-231): 12 Hex-Zeichen am Stück mit
@@ -84,8 +84,8 @@ _SPERRE = re.compile(r"(?<=Sperrdatei )(?!…).*(?= lässt sich nicht anlegen)",
 # Fehler einer Datenbank im Netz (MariaDB, PostgreSQL) nennen Rechner und Benutzer (B-235): Nur Art und Nummer bleiben, bei PostgreSQL
 # (keine Nummer) der Grund, und was hinter dem Hinweis von SQLAlchemy steht. Schon bereinigte Texte lassen _DB und _SPERRE stehen
 # (_sauber läuft zweimal)
-_DB = re.compile(r"(\((?:MySQLdb|pymysql|aiomysql|psycopg2?|asyncpg)[\w.]*\))(?! (?:\(\d+, )?…)"
-                 r"( \(\d+,)?(.*?)(?:\(Background on this error at: \S*?\)|\Z)", re.S)
+_DB = re.compile(r"(\((?:MySQLdb|pymysql|aiomysql|mariadb|mysql\.connector|cymysql|asyncmy|psycopg2?|asyncpg|pg8000|pyodbc)[\w.]*\))"
+                 r"(?! (?:\(\d+, )?…)( \(\d+,)?(.*?)(?:\(Background on this error at: \S*?\)|\Z)", re.S)
 # Fester Wortlaut, der bei _DB, _SHELL und _VORLAGE hinter „…“ stehen bleibt, nie freier Text. Der Container von Home Assistant hat
 # eigene Texte (musl, busybox: „Host is unreachable“, „syntax error: …“), am 26.12.2026 dort abgelesen
 _GRUND = re.compile(r"Connection (?:refused|timed out|reset by peer)|Operation timed out|No route to host|Host is unreachable"
