@@ -19,6 +19,10 @@ numpy. Je Turm für sich:
    Strom × Widerstand berichtigt, über MEDIAN_N Abfragen geglättet. Wo eine Zelle die Stufe später kreuzt als der
    Median der Module, ist sie weniger geladen; der Abstand in Ah ist ihr Rückstand, je Modul der Median seiner Zellen.
    Nur bis STROM_MAX_A (bei mehr Strom ungeprüft), nur mit gelerntem Widerstand.
+   Eine Stufe zählt nur, wenn alle Module sie kreuzen und jedes vorher mindestens VORLAUF_AH geladen hat (ab 1.6.0): Steht
+   ein Modul schon über der Stufe, drückt ein kurzes Entladen die Spannung darunter. Beim Weiterladen kommen dann seine
+   Zellen fast gleichzeitig zurück – das ist die Erholung nach dem Entladen und sagt nichts über den Rückstand. Endet die
+   Ladung, bevor das leerste Modul durch ist, gibt es ebenfalls keine Messung.
 4. **Dazwischen fortschreiben:** Ausgleichsminuten des Moduls gegen den Median der Module × AUSGLEICH_MA. Eine neue
    Messung wird mit dem Stand gemittelt (Gewicht nach Spanne). Die Spanne wächst mit den Tagen seit der Messung.
 5. **Dauerverlust je Modul lernen (ab 1.4.0):** Verliert ein Modul jeden Tag etwas mehr als die anderen, wächst sein
@@ -60,6 +64,10 @@ LADEN_EIN, GEGEN_A, PAUSE_S, LUECKE_S = -0.8, 0.3, 90.0, 180.0  # Ladeabschnitt:
 LADEN_AH = 5.0  # Ladeabschnitt mindestens so viel Ah
 STUFEN = (3338.0, 3343.0, 3348.0)  # Stufe beim Laden (mV, berichtigt um Strom × Widerstand)
 ZELLEN_MIN = 0.5  # Anteil der Zellen (und je Modul), der die Stufe sauber kreuzen muss
+# So viel muss vor der Stufe geladen sein (Median der Module, Ah, HVS). An einer HVS über elf Monate nachgerechnet: Unter etwa
+# 0,1 Ah verschwindet der Rückstand fast ganz, darüber wird es schnell besser. 1 Ah ist mit Absicht vorsichtig gewählt; Ladungen
+# von unten erreichen die Stufe erst nach mehreren Ah.
+VORLAUF_AH = 1.0
 STROM_MAX_A = 6.0  # Messung nur bis zu diesem Ladestrom (darüber nicht geprüft)
 MEDIAN_N = 5  # gleitender Median über so viele Abfragen
 AUSGLEICH_MA = 66.0  # Ausgleichsstrom je Zelle (mA), gemessen an einer HVS
@@ -89,6 +97,8 @@ VERLUST_PUNKTE = 120  # so viele Messungen bleiben gemerkt
 VERLUST_LUECKE_AH = 0.1  # so viel unbekannter Ausgleich (Ah) seit der letzten Messung → neuer Abschnitt
 SPUR_S, SPUR_MAX_S = 1800, 26 * 3600  # Ausgleichssumme alle SPUR_S merken, so lange zurück (ein offener Ladeabschnitt)
 VERSION = 1
+# Nach welcher Regel ein Stand gemessen hat (Merker „regel“ je Turm, ab 1.6.0; ältere Stände haben keinen): 2 = mit Vorlauf und allen Modulen
+MESSREGEL = 2
 # Früher kann kein gespeicherter Stand beginnen: Den Sensor gibt es seit 1.3.0 (11.12.2026), der erste Lauf liest höchstens
 # zehn Tage zurück. Für Stände von vor 1.6.0, die ihren Anfang („seit“) nicht kennen.
 SEIT_MIN = 1796083200.0  # 2026-12-01 00:00 UTC
@@ -316,7 +326,7 @@ def geladen(polls: list[dict]) -> list[float]:
 
 def messung(polls: list[dict], R: list[float], per_modul: list[int]) -> tuple[dict | None, str | None]:
     """Rückstand je Modul aus einem Ladeabschnitt (Ah, + = weniger geladen als der Median der Module) – oder der Grund,
-    warum nicht: 'kurz' (zu wenig geladen), 'zellen' (Stufe nicht sauber gekreuzt), 'strom' (über STROM_MAX_A)."""
+    warum nicht: 'kurz' (zu wenig geladen), 'zellen' (Stufe nicht sauber oder zu früh gekreuzt), 'strom' (über STROM_MAX_A)."""
     T = [p["t"] for p in polls]
     pos = geladen(polls)
     if pos[-1] < LADEN_AH:
@@ -324,6 +334,7 @@ def messung(polls: list[dict], R: list[float], per_modul: list[int]) -> tuple[di
     vc = _medfilt([[c + p["i"] * r for c, r in zip(p["c"], R)] for p in polls])
     z = len(R)
     grenzen = [sum(per_modul[:m]) for m in range(len(per_modul) + 1)]
+    vorlauf = VORLAUF_AH * ZELL_AH.get(per_modul[0], ZELL_AH[32]) / ZELL_AH[32]
     summe = [[] for _ in range(z)]
     bereich = []
     for thr in STUFEN:
@@ -335,7 +346,10 @@ def messung(polls: list[dict], R: list[float], per_modul: list[int]) -> tuple[di
             v = [x for x in cr[grenzen[m]:grenzen[m + 1]] if x is not None]
             if len(v) >= ZELLEN_MIN * per_modul[m]:
                 mm.append(median(v))
-        if len(mm) < max(1, math.ceil(ZELLEN_MIN * len(per_modul))):
+        # nur mit allen Modulen: Lag eines beim Beginn schon über der Stufe, fehlt es im Median, und die übrigen stünden zu gut da.
+        # Aus demselben Grund braucht jedes Modul den Vorlauf, nicht nur ihr Median: Ein volleres Modul kann schon darüber liegen und
+        # nach einem kurzen Entladen trotzdem kreuzen – dann ist sein Abstand viel zu klein
+        if len(mm) < len(per_modul) or min(mm) < vorlauf:
             continue
         ref = median(mm)
         for c in range(z):
@@ -737,6 +751,15 @@ def _neu_lernen(tz: dict) -> bool:
     return not lern["n"] or (abstand(tz) or 0) > PAAR_S
 
 
+def _neue_regel(tz: dict) -> None:
+    """Einmal je Stand von vor 1.6.0: Seine Messungen können falsche Nullen sein. Ohne Trennung sähe der Sprung zur ersten
+    richtigen Messung wie ein Dauerverlust aus. Der Rückstand selbst und der gelernte Widerstand bleiben."""
+    if tz.get("regel") != MESSREGEL:
+        if tz["messungen"] and _verlust_ok(tz.get("verlust"), len(tz["layout"])):
+            _bruch(tz["verlust"])
+        tz["regel"] = MESSREGEL
+
+
 def _seit(tz: dict) -> float:
     """Ab wann der Stand gelernt hat („seit“, ab 1.6.0); fehlt es, der früheste mögliche Zeitpunkt."""
     s = tz.get("seit")
@@ -787,6 +810,7 @@ def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: 
             tz = neuer_turm(per)
             z["towers"][key] = tz
         tz["lern"]["lang"] = True
+        _neue_regel(tz)
         start = max(jetzt - RUECKBLICK_S, tausch[1]) if tausch else jetzt - RUECKBLICK_S
         # Zwei Merker, die 1.5.5 nicht kennt und stehen lässt: seit = Anfang des Gelernten, tausch = für diesen Tag geprüft
         if tz["lern"]["ab"] is None and tz["mess"]["ab"] is None:  # noch nichts gelesen

@@ -471,6 +471,13 @@ Module seines Turms. + = weniger geladen, − = mehr.
 - **Gemessen beim Laden:** Jede Zelle kreuzt bei etwa 60 % Ladestand eine kleine Stufe in der Spannung
   (3338/3343/3348 mV). Wo die Zellen eines Moduls sie später kreuzen als die übrigen, fehlt ihnen Ladung. Der Abstand
   in Ah ist der Rückstand. Gemessen wird nur bis 6 A Ladestrom.
+- **Die Ladung muss vor der Stufe beginnen:** Beginnt sie erst in der Stufe oder weniger als 1 Ah davor (HVM: gut 2 Ah), zählt sie ab
+  1.6.0 nicht, auch wenn das nur auf ein Modul zutrifft. Bis 1.5.5 kam dann fast 0 Ah heraus, auch wenn ein Modul
+  zurücklag. Ein solcher Wert von früher bleibt gespeichert, die nächsten Messungen gleichen ihn nach und nach aus. Kurzes
+  Entladen (über 0,3 A), eine Pause von mehr als 90 Sekunden oder eine Datenlücke von mehr als 3 Minuten lässt die Zählung neu
+  beginnen. Passiert das kurz vor oder in der Stufe, fällt die Messung aus.
+- **Sie muss auch weit genug gehen:** Ab 1.6.0 zählt die Ladung nur, wenn alle Module die Stufe kreuzen. Liegt eines weit zurück, muss
+  sie deutlich über 60 % hinausgehen.
 - **Widerstand je Zelle:** Vorher wird jede Zellspannung um Strom × Widerstand der Zelle berichtigt. Den Widerstand
   lernt die Integration selbst aus Stromsprüngen (mindestens 2 A zwischen zwei aufeinanderfolgenden Abfragen,
   Ladestand 30–90 %). Erst ab 100 Sprüngen misst sie.
@@ -519,7 +526,7 @@ Module seines Turms. + = weniger geladen, − = mehr.
 | `rueckstand_ah`, `spanne_ah`, `messwert_ah`, `gemessen_am` | je Turm und Modul |
 | `status` | je Turm und Modul: `lernt`, `wartet`, `gemessen`, `gerechnet`, `zu_alt`, `unbekannt` |
 | `ah_zelle`, `widerstand_spruenge`, `widerstand_bereit`, `widerstand_modul_mohm` | je Turm: Kapazität je Zelle, gelernte Sprünge, ob der Widerstand gelernt ist, Median je Modul gegen den Turm |
-| `grund`, `uebersprungen`, `letzte_messung` | je Turm: warum die letzte Ladung nicht gemessen wurde (`strom`, `zellen`, `r`) |
+| `grund`, `uebersprungen`, `letzte_messung` | je Turm: warum die letzte Ladung nicht gemessen wurde (`strom`, `zellen`, `r`). `zellen` heißt auch: Die Ladung begann zu knapp unter der Stufe oder endete, bevor alle Module durch waren |
 | `abfrage_abstand_s`, `abfrage_abstand_max_s` | je Turm der übliche Abstand der letzten Abfragen mit Strom (leer, bis fünf da sind, und nach dem Ändern des Intervalls) und die Grenze (80). Liegt der erste Wert darüber, lernt der Sensor so nicht. |
 | `rechnet`, `letzter_lauf`, `fehler` | ob ein Lauf gerade liest; `letzter_lauf` leer = der erste Lauf steht aus |
 | `ohne_ergebnis`, `hinweis` | Grund je ausgelassenem Turm (z. B. `keine_zellen`: ein Modul ohne Zellwerte in der letzten Stunde); `keine_module` = keine Modul-Sensoren im Recorder |
@@ -1057,6 +1064,13 @@ modules in its tower. + = less charged, − = more.
 - **Measured while charging:** every cell crosses a small voltage step at about 60 % state of charge
   (3338/3343/3348 mV). Where a module's cells cross it later than the others, they hold less charge. The distance in
   Ah is the lag. Only charges up to 6 A are measured.
+- **The charge has to begin before the step:** if it only begins within the step or less than 1 Ah before it (HVM: a little over 2 Ah), it
+  does not count from 1.6.0 on, even if that is true for one module only. Up to 1.5.5 the result was then
+  almost 0 Ah, even if a module was lagging. Such an earlier value stays stored; the next measurements gradually even it out.
+  Discharging briefly (over 0.3 A), a pause of more than 90 seconds or a gap of more than 3 minutes in the data starts the count
+  again. If that happens shortly before or within the step, there is no measurement.
+- **It also has to go far enough:** from 1.6.0 on a charge only counts if all modules cross the step. If one is lagging far behind, the
+  charge has to go well above 60 %.
 - **Resistance per cell:** each cell voltage is first corrected by current × the cell's resistance. The integration
   learns the resistance by itself from current steps (at least 2 A between two consecutive polls, state of charge
   30–90 %). It only measures after 100 steps.
@@ -1104,7 +1118,7 @@ modules in its tower. + = less charged, − = more.
 | `rueckstand_ah`, `spanne_ah`, `messwert_ah`, `gemessen_am` | lag, range, measured value, measured on; per tower and module |
 | `status` | per tower and module: `lernt` (learning), `wartet` (waiting), `gemessen` (measured), `gerechnet` (calculated), `zu_alt` (too old), `unbekannt` (unknown) |
 | `ah_zelle`, `widerstand_spruenge`, `widerstand_bereit`, `widerstand_modul_mohm` | per tower: capacity per cell, steps learned, whether the resistance is learned, median per module against the tower |
-| `grund`, `uebersprungen`, `letzte_messung` | per tower: why the last charge was not measured (`strom` = current, `zellen` = cells, `r` = resistance) |
+| `grund`, `uebersprungen`, `letzte_messung` | per tower: why the last charge was not measured (`strom` = current, `zellen` = cells, also: the charge began too close below the step or ended before all modules had crossed it, `r` = resistance) |
 | `abfrage_abstand_s`, `abfrage_abstand_max_s` | per tower the usual spacing of the last polls with current flowing (empty until there are five, and after changing the interval) and the limit (80). If the first is above the second, the sensor cannot learn. |
 | `rechnet`, `letzter_lauf`, `fehler` | whether a run is reading right now; `letzter_lauf` empty = the first run is still due |
 | `ohne_ergebnis`, `hinweis` | reason per skipped tower (e.g. `keine_zellen`: a module without cell values in the last hour); `keine_module` = no module sensors in the recorder |
