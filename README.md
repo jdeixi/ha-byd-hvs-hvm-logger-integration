@@ -154,6 +154,8 @@ Jede Nacht ab 00:20 schreibt die Integration den Vortag aus der Datenbank von Ho
 - **Mehrere Türme:** Das Archiv hat auch Ladestand und Link-Spannung je Turm (aus `tower_<t>_soc_diagnosis` und
   `tower_<t>_output_voltage` von byd_hvs). Die Karte zeigt damit je Turm eine Ladestand-Linie und „getrennt“. Tage,
   die eine Version vor 1.1.0 geschrieben hat, bleiben ohne diese Werte.
+- **Leistung in kW oder MW:** Ab 1.6.0 rechnet die Integration das für Tagesarchiv und Tageslogs um. Schon geschriebene Tage
+  ändern sich nicht.
 - **Fehler** (keine Modul-Sensoren von byd_hvs, Recorder läuft nicht) erscheinen als Meldung „Akku-Tagesarchiv
   fehlgeschlagen“ in der Seitenleiste. Die Integration versucht es stündlich neu; bei Erfolg verschwindet die Meldung.
 - **Sensor „Tagesarchiv“:** Zustand = neuester Tag im Archiv. Ist das nicht gestern, fehlt etwas.
@@ -233,7 +235,7 @@ Die ersten beiden kommen aus dem Tagesarchiv (`index.json`, nachts geschrieben),
 **Modul getauscht?** Trag den Tag unter „Konfigurieren“ bei „Modul getauscht am“ ein. „Schwächstes Modul“, „Ausgleich
 aufgeholt“ und „Rückstand je Modul“ zählen dann nur, was nach diesem Tag kam. „Schwächstes Modul“ ist danach leer, bis
 der Akku einmal auf höchstens 10 % war; „Rückstand je Modul“ lernt neu. Einen Tausch gegen ein gleiches Modul kann die
-Integration nicht selbst erkennen. Das Datum gilt für alle Türme. Hat sich die Zahl der Module geändert, lernt
+Integration nicht selbst erkennen. Das Datum gilt für alle Türme. Zum Löschen den Haken bei „Datum „Modul getauscht am“ löschen“ setzen. Hat sich die Zahl der Module geändert, lernt
 „Rückstand je Modul“ von selbst neu.
 
 <details>
@@ -241,7 +243,7 @@ Integration nicht selbst erkennen. Das Datum gilt für alle Türme. Hat sich die
 
 | Sensor | Attribute |
 |---|---|
-| Schwächstes Modul | `turm`, `modul`, `letzter_tag`, `letzter_wert_mv`, `vergleich_mv` und `aenderung_mv` (gegenüber den vergleichbaren Tagen 30–60 Tage davor), `module_mv` (alle Module) |
+| Schwächstes Modul | `turm`, `modul`, `letzter_tag`, `letzter_wert_mv`, `vergleich_mv` und `aenderung_mv` (gegenüber den vergleichbaren Tagen 30–60 Tage davor), `module_mv` (alle Module), `soc_grenze` (gezählt werden nur Tage, an denen der Ladestand bis höchstens so tief fiel, in %), `modul_getauscht_am` (das eingetragene Tauschdatum, ab 1.6.0, nur wenn gesetzt) |
 | Nutzbare Kapazität | `entnommen_kwh`, `geladen_kwh` (je mit Datum), `kwh_je_100_soc` (Entladeenergie je 100 Punkte der SOC-Anzeige, gemessen zwischen 30 und 95 %), `nenn_kwh` und `anteil_nenn_prozent` (aus Akkutyp und Modulzahl von byd_hvs) |
 | SOC-Sprung unten | `zeit`, `soc_vorher`, `ziel`, `umin_mv`, `mittel_letzte_5`, `oben_punkte` |
 
@@ -506,6 +508,7 @@ Module seines Turms. + = weniger geladen, − = mehr.
 | `module_ah_7`, `module_ah_30`, `module_ah_90` | alle Module über 7, 30 und 90 Kalendertage |
 | `tage_7`, `tage_30`, `tage_90` | gezählte Tage je Turm |
 | `tage_unvollstaendig_30` | nicht gezählte Tage: Turm mit anderer Modulzahl, oder ein importierter Logger-Tag, an dem nur das letzte Modul 0 Minuten hat (ältere Logger-Dateien hatten zu kurze Ausgleichswerte) |
+| `modul_getauscht_am` | das eingetragene Tauschdatum, ab 1.6.0, nur wenn gesetzt |
 
 **Rückstand je Modul**
 
@@ -524,6 +527,7 @@ Module seines Turms. + = weniger geladen, − = mehr.
 | `verlust_status` | `lernt`, `gelernt`, `keiner` (= sicher unter 30 mAh am Tag, bei HVM 65) |
 | `verlust_grenze_ah_tag`, `verlust_messungen`, `verlust_tage`, `verlust_min` | je Turm: diese Grenze, Zahl der Messungen und Tage, Mindestwerte |
 | `ausgleich_ma` | womit die Rechnung den Ausgleich ansetzt, sobald ein Verlust gelernt ist: ein Rechenwert, keine Strommessung |
+| `modul_getauscht_am` | das eingetragene Tauschdatum, ab 1.6.0, nur wenn gesetzt |
 
 </details>
 
@@ -743,6 +747,8 @@ Every night from 00:20 the integration writes the previous day from the Home Ass
 - **Several towers:** the archive also holds the state of charge and link voltage per tower (from
   `tower_<t>_soc_diagnosis` and `tower_<t>_output_voltage` of byd_hvs). The card then shows a state-of-charge line per
   tower and "disconnected". Days written by a version before 1.1.0 stay without these values.
+- **Power in kW or MW:** from 1.6.0 the integration converts it for the daily archive and the daily logs. Days already written
+  do not change.
 - **Failures** (no module sensors from byd_hvs, recorder not running) appear as the notification "Battery daily
   archive failed" in the sidebar. The integration retries hourly; on success the notification disappears.
 - **Sensor "Daily archive":** state = newest day in the archive. If that is not yesterday, something is missing.
@@ -822,7 +828,7 @@ The first two come from the daily archive (`index.json`, written at night), the 
 **Replaced a module?** Enter the day under "Configure" at "Module replaced on". "Weakest module", "Balancing caught up"
 and "Module lag" then only count what came after that day. "Weakest module" is empty until the battery has been down to
 10 % or less once; "Module lag" starts learning again. The integration cannot detect a replacement by an identical
-module by itself. The date applies to all towers. If the number of modules has changed, "Module lag" starts learning
+module by itself. The date applies to all towers. To clear it, tick "Clear the date "Module replaced on"". If the number of modules has changed, "Module lag" starts learning
 again by itself.
 
 <details>
@@ -830,7 +836,7 @@ again by itself.
 
 | Sensor | Attributes |
 |---|---|
-| Weakest module | `turm` (tower), `modul`, `letzter_tag`, `letzter_wert_mv`, `vergleich_mv` and `aenderung_mv` (against the comparable days 30–60 days earlier), `module_mv` (all modules) |
+| Weakest module | `turm` (tower), `modul`, `letzter_tag`, `letzter_wert_mv`, `vergleich_mv` and `aenderung_mv` (against the comparable days 30–60 days earlier), `module_mv` (all modules), `soc_grenze` (only days count on which the state of charge fell to this value or below, in %), `modul_getauscht_am` (the replacement date entered, from 1.6.0, only if set) |
 | Usable capacity | `entnommen_kwh` (discharged), `geladen_kwh` (charged; each with its date), `kwh_je_100_soc` (discharge energy per 100 points of the SOC display, measured between 30 and 95 %), `nenn_kwh` and `anteil_nenn_prozent` (nominal capacity and share of it, from the battery type and module count of byd_hvs) |
 | SOC jump at empty | `zeit`, `soc_vorher`, `ziel`, `umin_mv`, `mittel_letzte_5`, `oben_punkte` |
 
@@ -1087,6 +1093,7 @@ modules in its tower. + = less charged, − = more.
 | `module_ah_7`, `module_ah_30`, `module_ah_90` | all modules over 7, 30 and 90 calendar days |
 | `tage_7`, `tage_30`, `tage_90` | days counted per tower |
 | `tage_unvollstaendig_30` | days not counted: a tower with a different module count, or an imported logger day on which only the last module has 0 minutes (older logger files had balancing values that were too short) |
+| `modul_getauscht_am` | the replacement date entered, from 1.6.0, only if set |
 
 **Module lag**
 
@@ -1105,6 +1112,7 @@ modules in its tower. + = less charged, − = more.
 | `verlust_status` | `lernt` (learning), `gelernt` (learned), `keiner` (none = safely below 30 mAh per day, 65 on HVM) |
 | `verlust_grenze_ah_tag`, `verlust_messungen`, `verlust_tage`, `verlust_min` | per tower: that limit, number of measurements and days, minimum values |
 | `ausgleich_ma` | what the calculation uses for balancing once a loss is learned: a fitted value, not a measured current |
+| `modul_getauscht_am` | the replacement date entered, from 1.6.0, only if set |
 
 </details>
 
