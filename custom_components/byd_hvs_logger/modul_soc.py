@@ -753,10 +753,11 @@ def _neu_lernen(tz: dict) -> bool:
 
 def _neue_regel(tz: dict) -> None:
     """Einmal je Stand von vor 1.6.0: Seine Messungen können falsche Nullen sein. Ohne Trennung sähe der Sprung zur ersten
-    richtigen Messung wie ein Dauerverlust aus. Der Rückstand selbst und der gelernte Widerstand bleiben."""
+    richtigen Messung wie ein Dauerverlust aus. Der Rückstand selbst und der gelernte Widerstand bleiben. Kein _bruch():
+    Die Ausgleichssumme läuft lückenlos weiter, eine gerade offene Ladung braucht ihre Spur noch."""
     if tz.get("regel") != MESSREGEL:
         if tz["messungen"] and _verlust_ok(tz.get("verlust"), len(tz["layout"])):
-            _bruch(tz["verlust"])
+            tz["verlust"]["seg"] += 1
         tz["regel"] = MESSREGEL
 
 
