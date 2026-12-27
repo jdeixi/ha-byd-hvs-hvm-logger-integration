@@ -50,6 +50,12 @@ CONF_ENERGY_OUT = "akku_energie_entladen"
 CONF_LOGS_DIR = "tageslogs_ordner"
 BYD_PREFIX = "byd"  # Anfang der Entitäts-IDs von byd_hvs, wie im Archiv
 
+# Tag, an dem zuletzt ein Modul getauscht wurde (ab 1.6.0, JJJJ-MM-TT, leer = nie). byd_hvs kennt keine Nummer je Modul:
+# Einen Tausch gegen ein gleiches Modul merkt niemand. Die Auswertungen je Modul zählen dann nur, was nach dem Tag kam.
+CONF_MODUL_TAUSCH = "modul_getauscht_am"
+# Haken im Formular, wird nie gespeichert: Das Datumsfeld von Home Assistant lässt sich selbst nicht leeren.
+CONF_TAUSCH_LOESCHEN = "modul_tausch_loeschen"
+
 # Adresse des Akkus (ab 0.9.0): eigene Einstellung. Bis 0.8.0 las die Integration sie bei jedem Lauf aus dem Eintrag
 # von byd_hvs. Jetzt steht sie in den eigenen Optionen; der Eintrag von byd_hvs dient nur noch als Vorschlag im Dialog
 # und einmal beim Umstieg einer bestehenden Installation (adresse.py).

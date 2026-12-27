@@ -107,6 +107,7 @@ Alles Weitere steht unter **Einstellungen → Geräte & Dienste → BYD HVS/HVM 
 | Tagesarchiv schreiben durch | „Integration (schreibt selbst)“ oder „Skript des Paketteils archiv“ |
 | Akku geladen – Energiezähler (Wechselrichter), Akku entladen – Energiezähler (Wechselrichter) | genauere Energie im Tagesarchiv, siehe „Akku-Energie vom Wechselrichter“ |
 | Tageslogs – Ordner (Format des BYD-Loggers) | den feinen Verlauf als Dateien sichern, siehe „Tageslogs“ |
+| Modul getauscht am | der Tag, an dem ein Modul getauscht wurde, siehe „Modul getauscht?“ |
 
 Das Abfrageintervall lässt sich auch in der Karte Akku-Zellen („⏱ Abfrage“) und über die Entität „Abfrageintervall“
 ändern, der Abstand für das BMS-Log über die Entität „BMS-Log lesen“.
@@ -228,6 +229,12 @@ Drei Sensoren mit Langzeitstatistik. Der Blueprint `byd_akku_fruehwarnung.yaml` 
   dann auf 1 %. Ein großer Sprung heißt: Das BMS rechnet mit mehr Energie, als die schwächste Zelle hergibt.
 
 Die ersten beiden kommen aus dem Tagesarchiv (`index.json`, nachts geschrieben), der dritte aus dem BMS-Log.
+
+**Modul getauscht?** Trag den Tag unter „Konfigurieren“ bei „Modul getauscht am“ ein. „Schwächstes Modul“, „Ausgleich
+aufgeholt“ und „Rückstand je Modul“ zählen dann nur, was nach diesem Tag kam. „Schwächstes Modul“ ist danach leer, bis
+der Akku einmal auf höchstens 10 % war; „Rückstand je Modul“ lernt neu. Einen Tausch gegen ein gleiches Modul kann die
+Integration nicht selbst erkennen. Das Datum gilt für alle Türme. Hat sich die Zahl der Module geändert, lernt
+„Rückstand je Modul“ von selbst neu.
 
 <details>
 <summary>Attribute der drei Sensoren</summary>
@@ -688,6 +695,7 @@ Everything else is under **Settings → Devices & services → BYD HVS/HVM Logge
 | Write daily archive by | "Integration (writes itself)" or "Script of the archiv package part" |
 | Battery charged – energy counter (inverter), Battery discharged – energy counter (inverter) | more accurate energy in the daily archive, see "Battery energy from the inverter" |
 | Daily logs – folder (BYD-Logger format) | keep the fine history as files, see "Daily logs" |
+| Module replaced on | the day a module was replaced, see "Replaced a module?" |
 
 The polling interval can also be changed in the Battery cells card ("⏱ Polling") and through the "Polling interval"
 entity, the interval for the BMS log through the "Read BMS log" entity.
@@ -810,6 +818,12 @@ its notifications.
   1 %. A large jump means: the BMS counts on more energy than the weakest cell can give.
 
 The first two come from the daily archive (`index.json`, written at night), the third from the BMS log.
+
+**Replaced a module?** Enter the day under "Configure" at "Module replaced on". "Weakest module", "Balancing caught up"
+and "Module lag" then only count what came after that day. "Weakest module" is empty until the battery has been down to
+10 % or less once; "Module lag" starts learning again. The integration cannot detect a replacement by an identical
+module by itself. The date applies to all towers. If the number of modules has changed, "Module lag" starts learning
+again by itself.
 
 <details>
 <summary>Attributes of the three sensors</summary>

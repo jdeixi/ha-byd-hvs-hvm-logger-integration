@@ -28,6 +28,9 @@ numpy. Je Turm für sich:
    Ausgleich wie ein Verlust aus. Gilt erst ab VERLUST_N Messungen über VERLUST_TAGE Tage und nur, wenn der Verlust
    mindestens dreimal so groß ist wie seine Unsicherheit; bis dahin rechnet das Fortschreiben wie ohne ihn.
 
+**Modul getauscht (ab 1.6.0):** Mit anderer Modul- oder Zellzahl fängt ein Turm von selbst neu an. Einen Tausch gegen ein
+gleiches Modul verrät nichts in den Daten; dafür gibt es die Option „Modul getauscht am“ (``lauf``, ``tausch``).
+
 Geprüft ist das nur an einer HVS (Laden aus dem Netz im Winter, unter 5 A). Reine Funktionen und ein JSON-Zustand;
 blockierend (liest die Datenbank), darum im Executor aufrufen.
 """
@@ -86,6 +89,9 @@ VERLUST_PUNKTE = 120  # so viele Messungen bleiben gemerkt
 VERLUST_LUECKE_AH = 0.1  # so viel unbekannter Ausgleich (Ah) seit der letzten Messung → neuer Abschnitt
 SPUR_S, SPUR_MAX_S = 1800, 26 * 3600  # Ausgleichssumme alle SPUR_S merken, so lange zurück (ein offener Ladeabschnitt)
 VERSION = 1
+# Früher kann kein gespeicherter Stand beginnen: Den Sensor gibt es seit 1.3.0 (11.12.2026), der erste Lauf liest höchstens
+# zehn Tage zurück. Für Stände von vor 1.6.0, die ihren Anfang („seit“) nicht kennen.
+SEIT_MIN = 1796083200.0  # 2026-12-01 00:00 UTC
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -126,10 +132,11 @@ def _wert_bis(ser, t, ptr):
     return (ser[i][0], ser[i][1]) if ser and ser[i][0] <= t else (None, None)
 
 
-def abfragen(d: dict, a: float, b: float) -> tuple[list[dict], float]:
+def abfragen(d: dict, a: float, b: float, zellen: int | None = None) -> tuple[list[dict], float]:
     """Abfragen aus den Rohzeilen: [{t, c (alle Zellen), f (alle Module frisch), i, soc, bal}], dazu der Zeitpunkt, ab dem
     das nächste Fenster lesen muss. Eine Abfrage zählt erst, wenn sie vollständig ist (keine Zeile mehr nach ihr bis b
-    innerhalb von BUENDEL_S); sonst beginnt das nächste Fenster bei ihr."""
+    innerhalb von BUENDEL_S); sonst beginnt das nächste Fenster bei ihr. ``zellen`` (ab 1.6.0): nur Abfragen mit so vielen
+    Zellen – nach einem Tausch gegen Module mit anderer Zellzahl hält der Recorder noch Tage der alten."""
     mods = d["mods"]
     zeiten = sorted(ts for ser in mods for ts, _ in ser if a <= ts < b)
     gruppen: list[list[float]] = []
@@ -153,7 +160,7 @@ def abfragen(d: dict, a: float, b: float) -> tuple[list[dict], float]:
                 break
             frisch = frisch and ts >= t0
             cells += c
-        if not cells:
+        if not cells or (zellen is not None and len(cells) != zellen):
             continue
         _, i = _wert_bis(d["i"], t1 + BUENDEL_S, pi)
         if i is None:
@@ -730,12 +737,29 @@ def _neu_lernen(tz: dict) -> bool:
     return not lern["n"] or (abstand(tz) or 0) > PAAR_S
 
 
-def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: dict | None = None) -> dict:
+def _seit(tz: dict) -> float:
+    """Ab wann der Stand gelernt hat („seit“, ab 1.6.0); fehlt es, der früheste mögliche Zeitpunkt."""
+    s = tz.get("seit")
+    return float(s) if isinstance(s, (int, float)) and math.isfinite(s) else SEIT_MIN
+
+
+def _vor_tausch(tz: dict, tausch: tuple[str, float] | None) -> bool:
+    """Steckt im Stand noch etwas von vor dem Modul-Tausch? Wurde für genau diesen Tag schon geprüft („tausch“), nie wieder –
+    sonst finge er nach einem Wechsel der Zeitzone noch einmal von vorn an."""
+    return tausch is not None and tz.get("tausch") != tausch[0] and _seit(tz) < tausch[1]
+
+
+def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: dict | None = None,
+         tausch: tuple[str, float] | None = None) -> dict:
     """Alles seit dem letzten Lauf nachholen (beim ersten Mal RUECKBLICK_S zurück, erst lernen, dann messen).
 
     ``info`` (ab 1.3.1, nicht im Store): gefundene Türme (``tuerme``) und je übersprungenem Turm der Grund (``ohne``:
     ``keine_zellen`` = mindestens ein Modul ohne Zellwerte in der letzten Stunde) – damit die Karte „kein Ergebnis“
-    begründen kann, statt nichts zu zeigen."""
+    begründen kann, statt nichts zu zeigen.
+
+    ``tausch`` (ab 1.6.0): der Tag, an dem ein Modul getauscht wurde, und Mitternacht danach (Unix-s). Gelesen wird nur ab
+    dann. Ein Turm, der noch etwas von davor weiß, fängt einmal von vorn an. Ohne ``tausch`` oder mit einem früheren Tag
+    bleibt alles Gelernte."""
     z = zustand if gueltig(zustand) else neu()
     layout = ac.discover(con, prefix)
     if info is not None:
@@ -754,19 +778,31 @@ def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: 
         if not per:
             if info is not None:
                 info["ohne"][key] = "keine_zellen"
+            # Modul ausgebaut: HA führt dessen Sensor noch lange als „nicht verfügbar“. Mit Datum gilt das Alte trotzdem nicht mehr
+            if isinstance(z["towers"].get(key), dict) and _vor_tausch(z["towers"][key], tausch):
+                del z["towers"][key]
             continue
         tz = z["towers"].get(key)
-        if not isinstance(tz, dict) or tz.get("layout") != per or _neu_lernen(tz):
+        if not isinstance(tz, dict) or tz.get("layout") != per or _neu_lernen(tz) or _vor_tausch(tz, tausch):
             tz = neuer_turm(per)
             z["towers"][key] = tz
         tz["lern"]["lang"] = True
-        start = jetzt - RUECKBLICK_S
+        start = max(jetzt - RUECKBLICK_S, tausch[1]) if tausch else jetzt - RUECKBLICK_S
+        # Zwei Merker, die 1.5.5 nicht kennt und stehen lässt: seit = Anfang des Gelernten, tausch = für diesen Tag geprüft
+        if tz["lern"]["ab"] is None and tz["mess"]["ab"] is None:  # noch nichts gelesen
+            tz["seit"], tz["tausch"] = start, None
+        else:
+            start = max(start, _seit(tz))
+        if tausch:
+            tz["tausch"] = tausch[0]
         # 1. lernen (Lese-Position „ab“ = erste noch nicht vollständige Abfrage; der Zeiger verhindert doppelte Paare)
         lern = tz["lern"]
         a = lern["ab"] if lern["ab"] is not None else start
         while a < ende and not (stop is not None and stop.is_set()):
             b = min(a + FENSTER_S, ende)
-            polls, weiter = abfragen(lesen(con, prefix, t, eids, a, b, strom), a, b)
+            polls, weiter = abfragen(lesen(con, prefix, t, eids, a, b, strom), a, b, sum(per))
+            if polls and lern["cursor"] is None:  # die erste gelesene Abfrage: Der Recorder reicht oft nicht so weit zurück wie ``start``
+                tz["seit"] = max(_seit(tz), polls[0]["t"])
             lernen(tz, polls)
             if weiter <= a:
                 break
@@ -794,7 +830,7 @@ def _messlauf(con, prefix, t, eids, strom, tz, R, start, ende, stop) -> None:
     a = m["resume"] if m["resume"] is not None else (m["ab"] if m["ab"] is not None else start)
     while a < ende and not (stop is not None and stop.is_set()):
         b = min(a + FENSTER_S, ende)
-        polls, weiter = abfragen(lesen(con, prefix, t, eids, a, b, strom), a, b)
+        polls, weiter = abfragen(lesen(con, prefix, t, eids, a, b, strom), a, b, sum(tz["layout"]))
         resume = messen(tz, polls, b, R) if polls else None
         m["ab"] = weiter
         nxt = resume if resume is not None and resume > a else weiter

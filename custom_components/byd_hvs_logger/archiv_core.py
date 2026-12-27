@@ -42,7 +42,7 @@ def _sleep(seconds):
     if STOP.wait(seconds):
         raise SystemExit("abgebrochen (Integration entladen oder Home Assistant fährt herunter)")
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 DEFAULT_OUT, DEFAULT_DB = "/config/byd_hvs_logger/archiv", "/config/home-assistant_v2.db"
 LOCK = ".akku_archiv.lock"      # Sperrdatei im Archivordner (Skript und Begleit-Integration)
 LOCK_MAX_S = 3600               # ältere Sperrdatei gilt als Rest eines abgebrochenen Laufs
@@ -60,6 +60,7 @@ EN_WRONG = 0.3                  # mehr als 30 % der Zählerenergie in Stunden, i
 EN_CHECK = (0.8, 1.3)           # Prüfung der Einstellung über 30 Tage: Zähler/BMS je Richtung
 EN_KEYS = ("es", "ek", "ezq", "ezf", "ein_b", "eout_b")
 UNIT_WH = {"Wh": 1.0, "kWh": 1000.0, "MWh": 1000000.0}
+UNIT_W = {"kW": 1000.0, "MW": 1000000.0}  # Leistungssensor in HA umgestellt; W oder ohne Einheit bleibt, wie es ist
 TZ = None
 CONNECT = None                  # andere Lese-Verbindung statt der SQLite-Datei: CONNECT(db) → Objekt wie sqlite3.Connection
                                 # (execute mit ?-Platzhaltern, close). Die Begleit-Integration liest so über den Recorder
@@ -508,6 +509,29 @@ def num(s):
         return None
 
 
+def leistung_w(state, unit):
+    """Zustand des Leistungssensors in W. byd_hvs liefert W, die Einheit lässt sich in HA aber umstellen (kW, MW). In W
+    und ohne Einheit bleibt der Zustand genau der Text, der er war; ebenso, was keine Zahl ist (nicht verfügbar)."""
+    k = UNIT_W.get(unit)
+    x = num(state) if k else None
+    return state if x is None else str(round(x * k, 6))  # gerundet: 1.0015 kW sind 1001.5 W, nicht 1001.4999…
+
+
+def power_rows(con, eid, a, b):
+    """rows() für den Leistungssensor, Zustände in W. Die Einheit steht in den Attributen jeder Zeile und gilt je Zeile:
+    Sie kann mitten am Tag umgestellt worden sein."""
+    units, out = {}, []
+    for ts, s, js in rows(con, eid, a, b, attrs=True):
+        if js not in units:
+            try:
+                at = json.loads(js) if js else None
+            except ValueError:
+                at = None
+            units[js] = at.get("unit_of_measurement") if isinstance(at, dict) else None
+        out.append((ts, leistung_w(s, units[js]), None))
+    return out
+
+
 def step_at(series, t, ptr):
     """letzter Wert mit Zeit <= t (ptr = Liste mit einem Zeiger, wird weitergeschoben)."""
     i = ptr[0]
@@ -541,7 +565,7 @@ def build(con, d, layout, prefix):
         meta.append({"t": t, "modules": len(eids), "per": per or 0})
     if not mods or not all(mods):
         return None
-    oth = {k: [(ts, num(s)) for ts, s, _ in rows(con, f"sensor.{prefix}_{name}", a, b)]
+    oth = {k: [(ts, num(s)) for ts, s, _ in (power_rows if k == "p" else rows)(con, f"sensor.{prefix}_{name}", a, b)]
            for k, name in (("soc", "state_of_charge"), ("p", "power"), ("u", "battery_voltage"), ("tmin", "min_temperature"), ("tmax", "max_temperature"))}
     bals = [[(ts, s) for ts, s, _ in rows(con, f"sensor.{prefix}_tower_{m['t']}_balancing_status", a, b)] for m in meta]
     # ab 1.8.0, nur bei mehreren Türmen: Ladestand und Link-Spannung je Turm (Kurven und „getrennt“ beim Abspielen)
@@ -866,7 +890,8 @@ def logs_load(con, prefix, t, eids, a, b, live=None, carry=None, multi=False):
     mit mehreren Türmen, Zuordnung aus logs_entities).
     HA löscht nach der Aufbewahrungszeit (meist 10 Tage) auch den letzten Stand eines Sensors, der sich seither nicht
     geändert hat (Akku im Winter in Ruhe: Leistung 0, Temperatur gleich). Dann fehlt der Startwert des Tages; er kommt
-      live:  {entity_id: (Zustand jetzt, seit wann unverändert in Unix-s)} – gilt für alle Zeiten danach (Integration)
+      live:  {entity_id: (Zustand jetzt, seit wann unverändert in Unix-s)} – gilt für alle Zeiten danach (Integration);
+             den Leistungssensor in W (leistung_w)
       carry: {"t": Tagesbeginn, "v": {Schlüssel: Wert}} – Stand am Ende des Vortags aus dem vorigen Lauf (Merkliste),
              für diesen Turm (siehe _logs_carry)."""
     ok = lambda s: None if s in LOGS_BAD else s  # noqa: E731
@@ -894,7 +919,7 @@ def logs_load(con, prefix, t, eids, a, b, live=None, carry=None, multi=False):
     ids, tick = logs_entities(prefix, t, multi)
     vals = {}
     for k, eid in list(ids.items()) + [(e, e) for e in tick]:
-        ser = [(ts, ok(s)) for ts, s, _ in rows(con, eid, a, b)]
+        ser = [(ts, ok(s)) for ts, s, _ in (power_rows if k == "p" else rows)(con, eid, a, b)]
         if k in ids:
             lv = (live or {}).get(eid)
             if not ser and lv and lv[1] < b:

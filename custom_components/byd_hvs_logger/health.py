@@ -30,6 +30,19 @@ def load_index(path: str) -> list[dict] | None:
     return sorted((e for e in data if isinstance(e, dict) and isinstance(e.get("day"), str)), key=lambda e: e["day"])
 
 
+def tausch_tag(wert) -> date | None:
+    """Option „Modul getauscht am“ (JJJJ-MM-TT) als Datum; None, wenn sie leer oder kein Datum ist."""
+    try:
+        return date.fromisoformat(wert) if wert else None
+    except (TypeError, ValueError):
+        return None
+
+
+def nach_tausch(days: list[dict], tag: date | None) -> list[dict]:
+    """Nur die Tage nach dem Tausch eines Moduls. Der Tag selbst zählt nicht: Er enthält noch das alte Modul."""
+    return [e for e in days if e["day"] > tag.isoformat()] if tag else days
+
+
 def _num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 

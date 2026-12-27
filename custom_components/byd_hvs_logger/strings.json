@@ -40,7 +40,9 @@
           "archiv_quelle": "Write daily archive by",
           "akku_energie_laden": "Battery charged – energy counter (inverter)",
           "akku_energie_entladen": "Battery discharged – energy counter (inverter)",
-          "tageslogs_ordner": "Daily logs – folder (BYD-Logger format)"
+          "tageslogs_ordner": "Daily logs – folder (BYD-Logger format)",
+          "modul_getauscht_am": "Module replaced on",
+          "modul_tausch_loeschen": "Clear the date \"Module replaced on\""
         },
         "data_description": {
           "abfrage_s": "0 = off (the byd_hvs interval applies), otherwise 10–600 s.",
@@ -51,7 +53,9 @@
           "archiv_quelle": "\"Integration\" = this integration writes the archive itself every night from 00:20 (previous day from the HA database via the recorder – SQLite, MariaDB or PostgreSQL; catches up missed days of the last 9 days after a restart). \"Script\" = the automation of the archiv package part writes as before; the button then triggers shell_command.akku_archiv.",
           "akku_energie_laden": "Optional, together with the next field: the daily archive then takes the battery energy (charged/discharged, capacity, kWh per 100 %) from these counters of the inverter instead of the byd_hvs power – the BMS can report too little current at low load (measured on an HVS 12.8). Fronius with fronius_modbus: “Storage charging lifetime energy” (charged) and “Storage discharging lifetime energy” (discharged); with the “SunSpec” integration …mppt_module_2_lifetime_energy and …mppt_module_3_lifetime_energy work too. All days in the archive are recalculated once. Only when the integration writes the archive.",
           "akku_energie_entladen": "The counter for the discharged energy (see above). Leave both empty = energy from the BMS as before.",
-          "tageslogs_ordner": "Optional. Empty = off. HVS with 1–3 towers (with 2 or 3 towers one set of files per tower). The nightly run then also writes the previous day with every poll (about every 20 s instead of every 2 minutes) as files in the format of the BYD-Logger tool (\"BYD-Logger mit Ladeleistungsbegrenzung\", gen24_bydctrl): YYYYMMDD_BATT.log, …_BYD_BMS1.log, …_BYD_BMS1_SEC.log, plus …_BYD_BMS1_HA.log with what Home Assistant knows in addition (every temperature probe, SOH, state). About 6 MB per day. Type the full path; the folder must exist. Home Assistant OS: e.g. a mounted network share (/share/…). Home Assistant Container (Docker): pass the folder to the container as a volume and enter a subfolder as the container sees it (e.g. /media/akkulogs/byd). /config/byd_hvs_logger/tage is created automatically but ends up in every backup. Missing days of the last 9 days are written right after saving. Files that were not written by this integration are never overwritten. Only when the integration writes the archive."
+          "tageslogs_ordner": "Optional. Empty = off. HVS with 1–3 towers (with 2 or 3 towers one set of files per tower). The nightly run then also writes the previous day with every poll (about every 20 s instead of every 2 minutes) as files in the format of the BYD-Logger tool (\"BYD-Logger mit Ladeleistungsbegrenzung\", gen24_bydctrl): YYYYMMDD_BATT.log, …_BYD_BMS1.log, …_BYD_BMS1_SEC.log, plus …_BYD_BMS1_HA.log with what Home Assistant knows in addition (every temperature probe, SOH, state). About 6 MB per day. Type the full path; the folder must exist. Home Assistant OS: e.g. a mounted network share (/share/…). Home Assistant Container (Docker): pass the folder to the container as a volume and enter a subfolder as the container sees it (e.g. /media/akkulogs/byd). /config/byd_hvs_logger/tage is created automatically but ends up in every backup. Missing days of the last 9 days are written right after saving. Files that were not written by this integration are never overwritten. Only when the integration writes the archive.",
+          "modul_getauscht_am": "Optional. Empty = never. The integration cannot tell when a module was replaced by an identical one, because byd_hvs does not report a number for each module. With the date set, \"Weakest module\", \"Balancing caught up\" and \"Module lag\" only count what came after that day; \"Module lag\" starts learning again once for this. Until there is enough data they have no value. Choosing an earlier date deletes nothing that was learned afterwards; a later one does. Not needed for \"Module lag\" if the number of modules has changed.",
+          "modul_tausch_loeschen": "\"Weakest module\" and \"Balancing caught up\" then count all days again. What \"Module lag\" has learned since the replacement is kept."
         }
       }
     },
@@ -64,7 +68,8 @@
       "logs_pfad": "Daily logs: please type a full path starting with / – e.g. /share/akkulogs (Home Assistant OS), /media/akkulogs/byd (Home Assistant Container: the path inside the container) or /config/byd_hvs_logger/tage.",
       "logs_nur_hvs": "Daily logs are not possible: the BYD logger format exists only for HVS so far (here {typ}).",
       "logs_tuerme": "Daily logs are not possible: the BYD logger format has room for at most {max} towers (here {n}).",
-      "adresse_bad": "Enter only the IP address or host name of the battery, for example 192.168.16.254 – without http:// and without a port."
+      "adresse_bad": "Enter only the IP address or host name of the battery, for example 192.168.16.254 – without http:// and without a port.",
+      "tausch_bad": "Choose a date up to today: the day the module was replaced. To clear the date, tick the box below it."
     }
   },
   "issues": {

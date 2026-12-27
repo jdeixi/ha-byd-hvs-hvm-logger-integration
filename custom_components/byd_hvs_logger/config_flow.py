@@ -13,19 +13,21 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
-from homeassistant.helpers.selector import (EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
-                                            SelectSelectorMode, TextSelector)
+from homeassistant.helpers.selector import (DateSelector, EntitySelector, EntitySelectorConfig, SelectSelector,
+                                            SelectSelectorConfig, SelectSelectorMode, TextSelector)
+from homeassistant.util import dt as dt_util
 
-from . import adresse, pruefung
+from . import adresse, health, pruefung
 from .const import (ARCHIV_SOURCES, BMS_CHOICES, BMS_DEFAULT, BMS_SOURCES, CONF_ARCHIV_SOURCE, CONF_BMS, CONF_BMS_SOURCE,
-                    CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_POLL, CONF_PORT, DOMAIN, PORT_DEFAULT,
-                    POLL_MAX, POLL_MIN)
+                    CONF_ENERGY_IN, CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_MODUL_TAUSCH, CONF_POLL, CONF_PORT,
+                    CONF_TAUSCH_LOESCHEN, DOMAIN, PORT_DEFAULT, POLL_MAX, POLL_MIN)
 
 _ENERGY = (CONF_ENERGY_IN, CONF_ENERGY_OUT)
 
 
 def _schema(poll: int, bms: int, akku: tuple[str | None, int], source: str | None = None, archiv: str | None = None,
-            energy: dict | None = None, logs: str | None = None) -> vol.Schema:
+            energy: dict | None = None, logs: str | None = None, tausch: str | None = None,
+            loeschen: bool = False) -> vol.Schema:
     fields = {
         vol.Required(CONF_POLL, default=poll): vol.All(vol.Coerce(int), vol.Range(min=0, max=POLL_MAX)),
         vol.Required(CONF_BMS, default=bms): vol.All(vol.Coerce(int), vol.In(BMS_CHOICES)),
@@ -45,6 +47,11 @@ def _schema(poll: int, bms: int, akku: tuple[str | None, int], source: str | Non
                 EntitySelectorConfig(domain="sensor", device_class="energy"))
         # nur in den Optionen: Ordner für die Tageslogs im Format des BYD-Loggers (leer = aus)
         fields[vol.Optional(CONF_LOGS_DIR, description={"suggested_value": logs or ""})] = TextSelector()
+        # nur in den Optionen, ab 1.6.0: Tag des letzten Modul-Tauschs (leer = nie). Das Datumsfeld von HA hat nichts zum
+        # Leeren – darum ein Haken dafür, sobald ein Datum drinsteht
+        fields[vol.Optional(CONF_MODUL_TAUSCH, description={"suggested_value": tausch})] = DateSelector()
+        if tausch:
+            fields[vol.Optional(CONF_TAUSCH_LOESCHEN, default=loeschen)] = bool
     return vol.Schema(fields)
 
 
@@ -117,6 +124,10 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
         rt = getattr(self._entry, "runtime_data", None)
         if user_input is not None:
             errors = _check(user_input)
+            roh = None if user_input.get(CONF_TAUSCH_LOESCHEN) else user_input.get(CONF_MODUL_TAUSCH)
+            tausch = health.tausch_tag(roh)
+            if roh and (tausch is None or tausch > dt_util.now().date()):
+                errors[CONF_MODUL_TAUSCH] = "tausch_bad"
             ein, eout = user_input.get(CONF_ENERGY_IN), user_input.get(CONF_ENERGY_OUT)
             if not errors and bool(ein) != bool(eout):
                 errors["base"] = "energy_both"
@@ -145,11 +156,18 @@ class BydHvsLoggerOptionsFlow(OptionsFlow):
                         data.pop(key, None)
                 if not logs:  # geleertes Feld = ohne Tageslogs
                     data.pop(CONF_LOGS_DIR, None)
+                data.pop(CONF_TAUSCH_LOESCHEN, None)
+                if tausch:
+                    data[CONF_MODUL_TAUSCH] = tausch.isoformat()
+                else:  # Haken gesetzt oder Feld leer = nie getauscht
+                    data.pop(CONF_MODUL_TAUSCH, None)
                 return self.async_create_entry(data=data)
         src = o.get(CONF_BMS_SOURCE) or (rt.bms.source if rt else "intern")
         arc = o.get(CONF_ARCHIV_SOURCE) or (rt.archiv.source if rt else "intern")
         cur = user_input if user_input is not None else o
         return self.async_show_form(step_id="init", data_schema=_schema(int(o.get(CONF_POLL, 0)), int(o.get(CONF_BMS, BMS_DEFAULT)),
                                                                         _akku(self.hass, dict(o), user_input), src, arc,
-                                                                        {k: cur.get(k) for k in _ENERGY}, str(cur.get(CONF_LOGS_DIR) or "")),
+                                                                        {k: cur.get(k) for k in _ENERGY}, str(cur.get(CONF_LOGS_DIR) or ""),
+                                                                        cur.get(CONF_MODUL_TAUSCH) or None,
+                                                                        bool(cur.get(CONF_TAUSCH_LOESCHEN))),
                                     errors=errors, description_placeholders=ph)

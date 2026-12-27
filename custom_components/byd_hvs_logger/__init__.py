@@ -26,6 +26,8 @@ Sie macht sechs Dinge, die eine Karte allein nicht sauber kann:
    siehe health.py) und „SOC-Sprung unten“ aus dem BMS-Log – für den Blueprint byd_akku_fruehwarnung.yaml des Pakets.
    Ab 1.2.0 dazu „Ausgleich aufgeholt“: je Modul, wie viel der Ausgleich es gegenüber dem Median seines Turms
    verschoben hat (Ausgleichsminuten im Tagesarchiv × Ausgleichsstrom, 7/30/90 Tage) – für die Karte Akku-Zellen.
+   Ab 1.6.0 zählt nach einem Modul-Tausch nur, was danach kam (Option „Modul getauscht am“), auch bei „Schwächstes
+   Modul“ und „Rückstand je Modul“.
 
 5. **Sagen, was fehlt** (ab 0.8.0): Hinweise unter Einstellungen → Reparaturen (hinweise.py), dieselbe Prüfung im
    Einrichtungsdialog und in „Konfigurieren“ (pruefung.py) und eine Diagnose zum Herunterladen ohne persönliche
@@ -43,7 +45,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import partial
 import logging
 import os
@@ -69,8 +71,8 @@ from . import (adresse, archiv_core, archiv_import, archiv_reader, bmslog_core, 
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES,
                     BMS_DB_NEW, BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_RETRY_MIN, BMS_SERVICE, BMSLOG_FILE,
                     BYD_DOMAIN, CONF_ARCHIV_SOURCE, CONF_BMS, BYD_PREFIX, CONF_BMS_SOURCE, CONF_ENERGY_IN,
-                    CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_POLL, CONF_PORT, DATA_DIR, DOMAIN, POLL_MAX,
-                    POLL_MIN)
+                    CONF_ENERGY_OUT, CONF_HOST, CONF_LOGS_DIR, CONF_MODUL_TAUSCH, CONF_POLL, CONF_PORT, DATA_DIR, DOMAIN,
+                    POLL_MAX, POLL_MIN)
 from .hinweise import Hinweise, alle_entfernen
 from .kennzahlen import Kennzahlen
 
@@ -114,7 +116,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     archiv_core.STOP.clear()
     bms = BmsScheduler(hass, entry, data_dir)
     await bms.async_load()
-    hl = Health(hass, data_dir)
+    hl = Health(hass, entry, data_dir)
     await hl.async_load()
     archiv = ArchivScheduler(hass, entry, data_dir, hl)
     await archiv.async_load()
@@ -167,6 +169,11 @@ async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
         # andere Akku-Zähler: gleich neu rechnen (alle Tage im Archiv), nicht erst nachts. Tageslogs eingeschaltet oder
         # anderer Ordner: die letzten 9 Tage gleich schreiben – HA hält die feinen Werte meist nur 10 Tage.
         entry.async_create_background_task(hass, archiv.async_run(), "byd_hvs_logger Tagesarchiv neu rechnen")
+    await entry.runtime_data.health.async_refresh()  # „Modul getauscht am“ geändert: Frühwarnung und Ausgleich gleich neu
+    ms = entry.runtime_data.modul_soc
+    if ms is not None and ms.tausch_geaendert() and ms.aktiv():
+        # wartet auf einen laufenden Lauf (der kennt den neuen Tag noch nicht) und rechnet dann mit dem neuen
+        entry.async_create_background_task(hass, ms.async_run(), "byd_hvs_logger Rückstand je Modul nach Modul-Tausch")
 
 
 @callback
@@ -436,11 +443,17 @@ class ArchivScheduler(_Listeners):
         """Zustände der Akku-Sensoren jetzt, mit „seit wann unverändert“: Startwerte für die Tageslogs, wenn die
         Datenbank von einem lange unveränderten Sensor keinen Stand mehr hat (HA löscht nach der Aufbewahrungszeit).
         Ab 0.10.0 für alle Türme (1–3) und beide Zuordnungen (ein Turm: U, I … von der Anlage; mehrere: vom Turm) – so
-        passt es immer zu dem, was der Lauf in der Datenbank findet; Sensoren, die es nicht gibt, fehlen einfach."""
+        passt es immer zu dem, was der Lauf in der Datenbank findet; Sensoren, die es nicht gibt, fehlen einfach.
+        Ab 1.6.0 der Leistungssensor in W, auch wenn er in HA auf kW oder MW steht."""
         ids = {eid for t in range(1, archiv_core.LOGS_MAX_TOWERS + 1) for multi in (False, True)
                for eid in archiv_core.logs_entities(BYD_PREFIX, t, multi)[0].values()}
         states = ((eid, self.hass.states.get(eid)) for eid in sorted(ids))
-        return {eid: (st.state, st.last_changed.timestamp()) for eid, st in states if st is not None}
+        live = {eid: (st.state, st.last_changed.timestamp()) for eid, st in states if st is not None}
+        power = f"sensor.{BYD_PREFIX}_power"
+        if power in live:
+            unit = self.hass.states.get(power).attributes.get("unit_of_measurement")
+            live[power] = (archiv_core.leistung_w(live[power][0], unit), live[power][1])
+        return live
 
     def logs_cannot(self) -> str | None:
         """Grund, warum „Tageslogs von heute schreiben“ jetzt nicht geht, sonst None."""
@@ -676,17 +689,20 @@ class Poller:
 
 class Health(_Listeners):
     """Frühwarnung aus dem Tagesarchiv: schwächstes Modul und nutzbare Kapazität (index.json, Archiv ab 1.2.0), dazu
-    der Stand des Archivs. Liest die Datei nur neu, wenn sie sich geändert hat (sie wird nachts geschrieben)."""
+    der Stand des Archivs. Liest die Datei nur neu, wenn sie sich geändert hat (sie wird nachts geschrieben) oder die
+    Option „Modul getauscht am“ (ab 1.6.0): Was Module vergleicht, zählt nur die Tage nach dem Tausch."""
 
-    def __init__(self, hass: HomeAssistant, data_dir: Path) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, data_dir: Path) -> None:
         super().__init__()
         self.hass = hass
+        self.entry = entry
         self.path = str(data_dir / ARCHIV_DIR / "index.json")
         self.weakest: dict | None = None
         self.capacity: dict | None = None
         self.balancing: dict | None = None  # ab 1.2.0: Ausgleich aufgeholt je Modul (health.balancing_gain)
         self.info: dict | None = None  # Stand des Archivs: tage, neuester_tag, geaendert (Sensor „Tagesarchiv“)
         self._mtime: float | None = None
+        self._tausch: date | None = None  # „Modul getauscht am“, mit dem zuletzt gerechnet wurde
         self._unsub = None
 
     async def async_load(self) -> None:
@@ -696,34 +712,37 @@ class Health(_Listeners):
             _LOGGER.warning("Frühwarnung: Tagesarchiv nicht lesbar", exc_info=True)
         self._unsub = async_track_time_interval(self.hass, self.async_refresh, timedelta(minutes=30))
 
-    def _read(self):
+    def _read(self, tausch: date | None = None):
         try:
             mtime = os.path.getmtime(self.path)
         except OSError:
             return "fehlt"
-        if mtime == self._mtime:
+        if (mtime, tausch) == (self._mtime, self._tausch):
             return None
         days = health.load_index(self.path)
         if days is None:
             return None
         info = {"tage": len(days), "neuester_tag": days[-1]["day"] if days else None, "geaendert": mtime,
                 "tage_zaehler": sum(1 for e in days if e.get("es") == "wr")}
+        neu = health.nach_tausch(days, tausch)  # was Module miteinander oder mit früher vergleicht, ohne das alte Modul
         try:
-            weakest, cap = health.weakest_module(days), health.capacity(days)
+            weakest, cap = health.weakest_module(neu), health.capacity(days)
         except Exception:  # noqa: BLE001 – ein unerwarteter Index darf die Integration nicht stören
             _LOGGER.warning("Tagesarchiv %s: Kennzahlen für die Frühwarnung nicht auswertbar", self.path, exc_info=True)
             weakest, cap = None, None
         try:
-            bal = health.balancing_gain(days)
+            bal = health.balancing_gain(neu)
         except Exception:  # noqa: BLE001 – wie oben, getrennt: die Frühwarnung bleibt, auch wenn das hier scheitert
             _LOGGER.warning("Tagesarchiv %s: Ausgleich je Modul nicht auswertbar", self.path, exc_info=True)
             bal = None
         return mtime, weakest, cap, bal, info
 
     async def async_refresh(self, _now=None) -> None:
-        r = await self.hass.async_add_executor_job(self._read)
+        tausch = health.tausch_tag(self.entry.options.get(CONF_MODUL_TAUSCH))
+        r = await self.hass.async_add_executor_job(self._read, tausch)
         if r is None:
             return
+        self._tausch = tausch
         if r == "fehlt":
             if self._mtime is None and self.weakest is None and self.capacity is None and self.balancing is None and self.info is None:
                 return
@@ -764,6 +783,7 @@ class ModulSoc(_Listeners):
         self._lock = asyncio.Lock()
         self._unsub = None
         self._unsub_start = None
+        self._tausch_seen = self.tausch
         # eigenes Abbruch-Signal je Eintrag: Ein Neuladen (z. B. nach dem Aktivieren des Sensors) setzt es beim alten
         # Eintrag, und der neue kann es nicht versehentlich zurücksetzen, solange ein alter Lauf noch liest
         self._stop = threading.Event()
@@ -771,6 +791,19 @@ class ModulSoc(_Listeners):
     @property
     def unique_id(self) -> str:
         return f"{self.entry.entry_id}_modul_rueckstand"
+
+    @property
+    def tausch(self) -> tuple[str, float] | None:
+        """Option „Modul getauscht am“ (ab 1.6.0): der Tag und Mitternacht danach, Ortszeit von HA. None = nie."""
+        tag = health.tausch_tag(self.entry.options.get(CONF_MODUL_TAUSCH))
+        return (tag.isoformat(), dt_util.start_of_local_day(tag + timedelta(days=1)).timestamp()) if tag else None
+
+    @callback
+    def tausch_geaendert(self) -> bool:
+        """Hat sich „Modul getauscht am“ seit dem letzten Aufruf (bzw. dem Laden) geändert? Merkt sich den neuen Stand."""
+        now = self.tausch
+        changed, self._tausch_seen = now != self._tausch_seen, now
+        return changed
 
     @callback
     def aktiv(self) -> bool:
@@ -824,7 +857,8 @@ class ModulSoc(_Listeners):
                 con = recorder_lesen.fuer_recorder(self.hass, self._stop)(None)
                 try:
                     z = await self.hass.async_add_executor_job(
-                        modul_soc.lauf, con, BYD_PREFIX, copy.deepcopy(self.zustand), time.time(), self._stop, info)
+                        modul_soc.lauf, con, BYD_PREFIX, copy.deepcopy(self.zustand), time.time(), self._stop, info,
+                        self.tausch)
                 except recorder_lesen.LeseFehler as err:
                     if self._stop.is_set():  # entladen oder HA fährt herunter: nichts speichern – der neue Eintrag rechnet selbst
                         return

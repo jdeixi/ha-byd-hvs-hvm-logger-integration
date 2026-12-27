@@ -17,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import modul_soc
+from .const import CONF_MODUL_TAUSCH
 from .entity import device_info
 
 
@@ -26,6 +27,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                         ArchivSensor(entry), ModuleLagSensor(entry)])
     if entry.runtime_data.kennzahlen is not None:
         entry.runtime_data.kennzahlen.async_setup_sensors(async_add_entities)
+
+
+def _tausch(entry: ConfigEntry) -> dict[str, str]:
+    """Attribut modul_getauscht_am (ab 1.6.0), nur wenn eingestellt: Es erklärt, warum ein Sensor nach dem Tausch keinen Wert
+    hat oder weniger Tage zählt."""
+    tag = entry.options.get(CONF_MODUL_TAUSCH)
+    return {CONF_MODUL_TAUSCH: tag} if tag else {}
 
 
 class BmsTimeSensor(SensorEntity):
@@ -122,8 +130,8 @@ class WeakestModuleSensor(_HealthSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         w = self._entry.runtime_data.health.weakest or {}
-        return {k: w.get(k) for k in ("turm", "modul", "tage", "letzter_tag", "letzter_wert_mv", "soc_letzter_tag",
-                                       "vergleich_mv", "aenderung_mv", "module_mv", "soc_grenze")}
+        return {**{k: w.get(k) for k in ("turm", "modul", "tage", "letzter_tag", "letzter_wert_mv", "soc_letzter_tag",
+                                          "vergleich_mv", "aenderung_mv", "module_mv", "soc_grenze")}, **_tausch(self._entry)}
 
 
 class CapacitySensor(_HealthSensor):
@@ -185,8 +193,8 @@ class BalancingGainSensor(_HealthSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         b = self._entry.runtime_data.health.balancing or {}
-        return {k: b.get(k) for k in ("turm", "modul", "bis", "strom_ma", "module_ah_7", "module_ah_30", "module_ah_90",
-                                       "tage_7", "tage_30", "tage_90", "tage_unvollstaendig_30")}
+        return {**{k: b.get(k) for k in ("turm", "modul", "bis", "strom_ma", "module_ah_7", "module_ah_30", "module_ah_90",
+                                          "tage_7", "tage_30", "tage_90", "tage_unvollstaendig_30")}, **_tausch(self._entry)}
 
 
 class SocJumpSensor(SensorEntity):
@@ -336,4 +344,4 @@ class ModuleLagSensor(SensorEntity):
                 "verlust_messungen": [t["verlust_messungen"] for t in tw], "verlust_tage": [t["verlust_tage"] for t in tw],
                 "verlust_grenze_ah_tag": [t["verlust_grenze"] for t in tw],  # „keiner“ = sicher darunter
                 "verlust_min": {"messungen": modul_soc.VERLUST_N, "tage": modul_soc.VERLUST_TAGE},
-                "ausgleich_ma": [t["ausgleich_ma"] for t in tw]}
+                "ausgleich_ma": [t["ausgleich_ma"] for t in tw], **_tausch(self._entry)}
