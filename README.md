@@ -1,5 +1,15 @@
 # BYD HVS/HVM Logger – Begleit-Integration
 
+<!-- ha-marketplace:exclude-start -->
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jdeixi&repository=ha-byd-hvs-hvm-logger-integration)
+[![HACS + hassfest](https://img.shields.io/github/actions/workflow/status/jdeixi/ha-byd-hvs-hvm-logger-integration/pruefung.yml?branch=main&label=HACS%20%2B%20hassfest&logo=github)](https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration/actions/workflows/pruefung.yml)
+[![Release](https://img.shields.io/github/v/release/jdeixi/ha-byd-hvs-hvm-logger-integration)](https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration/releases)
+[![Downloads](https://img.shields.io/github/downloads/jdeixi/ha-byd-hvs-hvm-logger-integration/total?label=downloads)](https://github.com/jdeixi/ha-byd-hvs-hvm-logger-integration/releases)
+[![Home Assistant](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjdeixi%2Fha-byd-hvs-hvm-logger-integration%2Fmain%2Fhacs.json&query=%24.homeassistant&prefix=%E2%89%A5%20&label=Home%20Assistant&logo=homeassistant&logoColor=white&color=18BCF2)](hacs.json)
+[![License](https://img.shields.io/github/license/jdeixi/ha-byd-hvs-hvm-logger-integration)](LICENSE)
+[![donate: PayPal](https://img.shields.io/badge/donate-PayPal-00457C?logo=paypal&logoColor=white)](https://paypal.me/jdeixi)
+<!-- ha-marketplace:exclude-end -->
+
 > **AI disclosure:** The code and the documentation in this repository were written with Claude (Anthropic's AI). I
 > decide what gets built and use it every day with my own battery.
 >
@@ -52,9 +62,9 @@ Fehlt etwas, sagt es die Integration selbst: beim Einrichten und unter **Einstel
 
 1. **Einstellungen → Marketplace** → nach **„BYD HVS/HVM Logger“** suchen → den Eintrag **„BYD HVS/HVM Logger –
    Begleit-Integration“** (Typ Integration) öffnen → **Installieren**.
-   [↗ Im Marketplace öffnen](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jdeixi&repository=ha-byd-hvs-hvm-logger-integration)
+   <br>[![Im Marketplace öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jdeixi&repository=ha-byd-hvs-hvm-logger-integration)
 2. **Einstellungen → Geräte & Dienste → Integration hinzufügen** → „BYD HVS/HVM Logger“.
-   [↗ Einrichtung starten](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)
+   <br>[![Einrichtung starten](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)
 3. Im Dialog die Vorgaben bestätigen, siehe „Einrichten“. Es gibt nur eine Instanz.
 
 Ein Neustart ist beim ersten Einbau nicht nötig. Erscheint die Integration in Schritt 2 nicht, Home Assistant einmal
@@ -633,9 +643,9 @@ If something is missing, the integration says so itself: during setup and under 
 
 1. **Settings → Marketplace** → search for **"BYD HVS/HVM Logger"** → open the entry **"BYD HVS/HVM Logger –
    Begleit-Integration"** (type Integration; "Begleit-Integration" means companion integration) → **Install**.
-   [↗ Open in the Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jdeixi&repository=ha-byd-hvs-hvm-logger-integration)
+   <br>[![Open in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jdeixi&repository=ha-byd-hvs-hvm-logger-integration)
 2. **Settings → Devices & services → Add integration** → "BYD HVS/HVM Logger".
-   [↗ Start setup](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)
+   <br>[![Start setup](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)
 3. Confirm the defaults in the dialog, see "Set up". There is only one instance.
 
 No restart is needed for the first install. If the integration is not offered in step 2, restart Home Assistant once.
