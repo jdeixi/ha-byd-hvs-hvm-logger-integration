@@ -22,7 +22,8 @@ numpy. Je Turm für sich:
    Eine Stufe zählt nur, wenn alle Module sie kreuzen und jedes vorher mindestens VORLAUF_AH geladen hat (ab 1.6.0): Steht
    ein Modul schon über der Stufe, drückt ein kurzes Entladen die Spannung darunter. Beim Weiterladen kommen dann seine
    Zellen fast gleichzeitig zurück – das ist die Erholung nach dem Entladen und sagt nichts über den Rückstand. Endet die
-   Ladung, bevor das leerste Modul durch ist, gibt es ebenfalls keine Messung.
+   Ladung, bevor das leerste Modul durch ist, gibt es ebenfalls keine Messung. Der Vorlauf gilt bis zum ersten Überschreiten
+   (ab 1.6.1): Bricht der Strom später ein und fällt die Spannung noch einmal unter die Stufe, liegt die Mitte viel weiter hinten.
 4. **Dazwischen fortschreiben:** Ausgleichsminuten des Moduls gegen den Median der Module × AUSGLEICH_MA. Eine neue
    Messung wird mit dem Stand gemittelt (Gewicht nach Spanne). Die Spanne wächst mit den Tagen seit der Messung.
 5. **Dauerverlust je Modul lernen (ab 1.4.0):** Verliert ein Modul jeden Tag etwas mehr als die anderen, wächst sein
@@ -341,15 +342,16 @@ def messung(polls: list[dict], R: list[float], per_modul: list[int]) -> tuple[di
         cr, idx = _kreuzung(vc, pos, thr)
         if sum(1 for x in cr if x is not None) < ZELLEN_MIN * z:
             continue
-        mm = []
+        mm, erst = [], []
         for m in range(len(per_modul)):
-            v = [x for x in cr[grenzen[m]:grenzen[m + 1]] if x is not None]
+            v = [c for c in range(grenzen[m], grenzen[m + 1]) if cr[c] is not None]
             if len(v) >= ZELLEN_MIN * per_modul[m]:
-                mm.append(median(v))
+                mm.append(median(cr[c] for c in v))
+                erst.append(median(pos[idx[c][0]] for c in v))  # Vorlauf bis zum ersten Überschreiten, nicht bis zur Mitte
         # nur mit allen Modulen: Lag eines beim Beginn schon über der Stufe, fehlt es im Median, und die übrigen stünden zu gut da.
         # Aus demselben Grund braucht jedes Modul den Vorlauf, nicht nur ihr Median: Ein volleres Modul kann schon darüber liegen und
         # nach einem kurzen Entladen trotzdem kreuzen – dann ist sein Abstand viel zu klein
-        if len(mm) < len(per_modul) or min(mm) < vorlauf:
+        if len(mm) < len(per_modul) or min(erst) < vorlauf:
             continue
         ref = median(mm)
         for c in range(z):

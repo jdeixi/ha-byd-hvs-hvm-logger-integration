@@ -475,7 +475,8 @@ Module seines Turms. + = weniger geladen, − = mehr.
   1.6.0 nicht, auch wenn das nur auf ein Modul zutrifft. Bis 1.5.5 kam dann fast 0 Ah heraus, auch wenn ein Modul
   zurücklag. Ein solcher Wert von früher bleibt gespeichert, die nächsten Messungen gleichen ihn nach und nach aus. Kurzes
   Entladen (über 0,3 A), eine Pause von mehr als 90 Sekunden oder eine Datenlücke von mehr als 3 Minuten lässt die Zählung neu
-  beginnen. Passiert das kurz vor oder in der Stufe, fällt die Messung aus.
+  beginnen. Passiert das kurz vor oder in der Stufe, fällt die Messung aus. Ab 1.6.1 zählt der Weg bis zum ersten Überschreiten
+  der Stufe, auch wenn die Spannung danach noch einmal darunter fällt, etwa weil der Ladestrom kurz einbricht.
 - **Sie muss auch weit genug gehen:** Ab 1.6.0 zählt die Ladung nur, wenn alle Module die Stufe kreuzen. Liegt eines weit zurück, muss
   sie deutlich über 60 % hinausgehen.
 - **Widerstand je Zelle:** Vorher wird jede Zellspannung um Strom × Widerstand der Zelle berichtigt. Den Widerstand
@@ -1068,7 +1069,9 @@ modules in its tower. + = less charged, − = more.
   does not count from 1.6.0 on, even if that is true for one module only. Up to 1.5.5 the result was then
   almost 0 Ah, even if a module was lagging. Such an earlier value stays stored; the next measurements gradually even it out.
   Discharging briefly (over 0.3 A), a pause of more than 90 seconds or a gap of more than 3 minutes in the data starts the count
-  again. If that happens shortly before or within the step, there is no measurement.
+  again. If that happens shortly before or within the step, there is no measurement. From 1.6.1 on, what counts is the charge up to
+  the first crossing of the step, even if the voltage drops below it once more afterwards, for example because the charging
+  current dips briefly.
 - **It also has to go far enough:** from 1.6.0 on a charge only counts if all modules cross the step. If one is lagging far behind, the
   charge has to go well above 60 %.
 - **Resistance per cell:** each cell voltage is first corrected by current × the cell's resistance. The integration
