@@ -37,7 +37,7 @@ numpy. Je Turm für sich:
 gleiches Modul verrät nichts in den Daten; dafür gibt es die Option „Modul getauscht am“ (``lauf``, ``tausch``).
 
 **Modul ausgebaut (ab 1.6.3):** Der Sensor des letzten Moduls bleibt noch rund zehn Tage im Recorder, bis 1.6.2 gab es so lange kein
-Ergebnis. Als Ausbau gilt nur, wenn der Akku selbst weniger Module meldet und die überzähligen seit WEG_S keine Zellwerte haben –
+Ergebnis. Als Ausbau gilt nur, wenn der Akku selbst seit WEG_S weniger Module meldet und die überzähligen so lange keine Zellwerte haben –
 ein Turm, der neu anfängt, verliert alles Gelernte. byd_hvs zählt danach neu durch, darum wird nur ab dem Ausbau gelesen (``_module``).
 
 Geprüft ist das nur an einer HVS (Laden aus dem Netz im Winter, unter 5 A). Reine Funktionen und ein JSON-Zustand;
@@ -780,18 +780,18 @@ def _vor_tausch(tz: dict, tausch: tuple[str, float] | None) -> bool:
     return tausch is not None and tz.get("tausch") != tausch[0] and _seit(tz) < tausch[1]
 
 
-def _modulzahl(con, prefix: str, a: float, b: float) -> tuple[int | None, float | None]:
-    """Zahl der Module je Turm, die der Akku selbst meldet (byd_hvs, „Modules“), und seit wann sie gilt (None = im Zeitraum
-    immer gleich). Nicht verfügbar zählt nicht. (None, None): kein Wert im Recorder."""
-    n = seit = None
+def _modulzahl(con, prefix: str, a: float, b: float) -> tuple[int | None, float, float]:
+    """Zahl der Module je Turm, die der Akku selbst meldet (byd_hvs, „Modules“), seit wann sie gilt (0 = im Zeitraum immer gleich)
+    und seit wann sie belegt ist. Nicht verfügbar zählt nicht. None: kein Wert im Recorder."""
+    n, seit, belegt = None, 0.0, 0.0
     for ts, s, _ in ac.rows(con, f"sensor.{prefix}_modules", a, b):
         x = ac.num(s)
         if x is None or not x.is_integer() or x < 1:
             continue
-        if n is not None and int(x) != n:
-            seit = ts
+        if int(x) != n:
+            seit, belegt = (0.0 if n is None else ts), ts
         n = int(x)
-    return n, seit
+    return n, seit, belegt
 
 
 def _letzter_wert(con, eid: str, b: float) -> float | None:
@@ -804,16 +804,18 @@ def _letzter_wert(con, eid: str, b: float) -> float | None:
 
 def _module(con, prefix: str, eids: list[str], tz: dict | None, a: float, ende: float) -> tuple[list[str], float]:
     """Module, die der Turm jetzt hat, und ab wann ihre Nummern gelten (ab 1.6.3). HA kennt den Sensor eines ausgebauten Moduls noch
-    lange. Meldet der Akku weniger Module, die überzähligen haben aber erst kürzer als WEG_S keine Zellwerte, bleibt alles wie vorher."""
-    n, seit = _modulzahl(con, prefix, a, ende)
+    lange. Gilt das noch keine WEG_S lang, bleibt alles wie vorher."""
+    n, seit, belegt = _modulzahl(con, prefix, a, ende)
+    schon = isinstance(tz, dict) and len(tz.get("layout") or ()) == n
     if n is None and isinstance(tz, dict):  # nicht (mehr) im Recorder: bei dem bleiben, was schon erkannt ist
         n = len(tz.get("layout") or eids)
     if n is None or n >= len(eids):
-        return eids, seit or 0.0
+        return eids, seit
     weg = [ts for eid in eids[n:] if (ts := _letzter_wert(con, eid, ende)) is not None]
-    if weg and ende - max(weg) < WEG_S:
-        return eids, seit or 0.0
-    return eids[:n], max([seit or 0.0] + [ts + BUENDEL_S for ts in weg])
+    # Auch die Modulzahl muss WEG_S lang gelten: Nach einer langen Pause von HA fehlen die Zellwerte ohnehin so lange
+    if (weg and ende - max(weg) < WEG_S) or (not schon and ende - belegt < WEG_S):
+        return eids, seit
+    return eids[:n], max([seit] + [ts + BUENDEL_S for ts in weg])
 
 
 def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: dict | None = None,
