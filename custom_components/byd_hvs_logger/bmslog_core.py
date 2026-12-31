@@ -237,6 +237,84 @@ def decode(code, b):
     return out
 
 
+# ---------- gestellte Akku-Uhr ----------
+# Eintrag 111 „DateTime Calibration“: Der Zeitstempel ist noch die alte Uhr, der Inhalt die neue Zeit. Die meisten sind der
+# tägliche Abgleich im Akku (an einer Anlage jeden Tag ~13 s) und kein Sprung. Als gestellt gilt die Uhr erst ab einer Minute;
+# mehr als ein Tag (die Uhr stand auf dem Jahr 2000) wird nicht umgerechnet.
+UHR_AB, UHR_BIS = 60, 86400
+
+
+def _zeit(ts):
+    return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+
+
+def uhr_sprung(ts, code, b):
+    """Um wie viele Sekunden dieser Eintrag die Akku-Uhr zurückgestellt hat (alte − neue Uhr; < 0 = vorgestellt), sonst 0."""
+    if code != 111 or len(b) < 6 or b[0] > 99:
+        return 0
+    try:
+        j = int((_zeit(ts) - datetime(2000 + b[0], *b[1:6])).total_seconds())
+    except ValueError:
+        return 0
+    return j if UHR_AB <= abs(j) <= UHR_BIS else 0
+
+
+class Uhr:
+    """Versatz der Akku-Uhr je Eintrag. Gelesen wird von neu nach alt: Ab dem Eintrag, der die Uhr gestellt hat, gilt für ihn und
+    alle älteren der gemessene Versatz plus der Sprung. Entschieden wird nach der Reihenfolge im Log, nicht nach der Uhrzeit –
+    nach dem Zurückstellen kommen dieselben Uhrzeiten ein zweites Mal.
+    Gerechnet wird nur mit einem belegten Sprung: Der nächstjüngere Eintrag (beim neuesten: die Uhr jetzt) trägt eine frühere Zeit
+    als der Sprung selbst, oder der Sprung führt zum Versatz, den der Lauf davor gemessen hat (alt). Ein Akku, der in 111 etwas anderes
+    einträgt als seine Uhr (z. B. Ortszeit), verschiebt so nichts."""
+
+    def __init__(self, offset, jetzt, alt=None):
+        self.alt, self.neu_gemessen, self.gesagt = alt, False, False
+        self.offset, self.jetzt = offset, jetzt.replace(tzinfo=None)  # jetzt = Akku-Uhr
+        self.vorn()
+
+    def messung(self, offset, jetzt):
+        """Frische Messung, sobald ein Sprung im Log steht (nur einmal je Lauf)."""
+        if self.juenger == self.jetzt:
+            self.juenger = jetzt.replace(tzinfo=None)
+        self.offset, self.jetzt, self.neu_gemessen = offset, jetzt.replace(tzinfo=None), True
+
+    def vorn(self):
+        """Der Lesezeiger steht wieder bei den neuesten Einträgen (oder eine neue Einheit beginnt)."""
+        self.sprung, self.juenger, self.gesehen, self.neueste = 0, self.jetzt, set(), None
+
+    def _belegt(self, ts, j):
+        t, ziel = _zeit(ts), self.offset + self.sprung
+        if j > 0 and t - timedelta(seconds=j + UHR_AB) <= self.juenger < t:
+            return True
+        if self.alt is None:  # nie gemessen (erstes Füllen): vorgestellt, und gleich danach geht es mit der neuen Uhr weiter
+            return j < 0 and -UHR_AB <= (self.juenger - t).total_seconds() + j <= 600
+        return abs(ziel + j - self.alt) <= 2 * UHR_AB and 2 * abs(ziel + j - self.alt) < abs(ziel - self.alt)
+
+    def _seite(self, entries):
+        out = []
+        for ts, code, b in entries:
+            j, k = uhr_sprung(ts, code, b), (ts, bytes(b))
+            if j and k not in self.gesehen and self._belegt(ts, j):  # eine doppelt gelesene Seite zählt den Sprung nur einmal
+                self.gesehen.add(k)
+                self.sprung += j
+            out.append(self.offset + self.sprung)
+            self.juenger = _zeit(ts)
+        return out
+
+    def seite(self, entries):
+        """Versatz (Akku − echt, s) je Eintrag der nächsten Seite."""
+        if not entries:
+            return []
+        out = self._seite(entries)
+        neu = _zeit(entries[0][0]) - timedelta(seconds=out[0])
+        if self.neueste and neu > self.neueste and (self.sprung or out[0] != self.offset):  # von selbst wieder vorn
+            self.vorn()
+            out = self._seite(entries)
+            neu = _zeit(entries[0][0]) - timedelta(seconds=out[0])
+        self.neueste = neu
+        return out
+
+
 def read_export(path):
     """Zeilen (ts_utc, code, event, raw, bytes) aus einem bmslog.xls-Export (Text mit Tabulatoren)."""
     with open(path, "rb") as fh:
@@ -413,22 +491,30 @@ def cmd_read(args, db, tz):
     total = 0
     try:
         # Versatz der Akku-Uhr messen; notfalls den letzten (höchstens 7 Tage alten) Messwert nehmen – nie unkorrigiert speichern
-        bmu_now = None
-        try:
-            offset = retry(lambda b: round((b.clock() - datetime.now(timezone.utc)).total_seconds()))
-            bmu_now = datetime.now(timezone.utc) + timedelta(seconds=offset)
-            db.execute("INSERT OR REPLACE INTO meta VALUES ('clock_offset_s', ?)", (str(offset),))
+        row = db.execute("SELECT (SELECT value FROM meta WHERE key='clock_offset_s'), (SELECT value FROM meta WHERE key='clock_checked_utc')").fetchone()
+        alt = None  # Versatz laut letztem Lauf (höchstens 7 Tage alt)
+        if row[0] and row[1] and datetime.now(timezone.utc) - datetime.strptime(row[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) <= timedelta(days=7):
+            alt = int(row[0])
+
+        def messen():
+            o = retry(lambda b: round((b.clock() - datetime.now(timezone.utc)).total_seconds()))
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('clock_offset_s', ?)", (str(o),))
             db.execute("INSERT OR REPLACE INTO meta VALUES ('clock_checked_utc', ?)", (now,))
             db.commit()
+            return o, datetime.now(timezone.utc) + timedelta(seconds=o)
+
+        bmu_now, uhr = None, None
+        try:
+            offset, bmu_now = messen()
+            uhr = Uhr(offset, bmu_now, alt)
         except SystemExit:
-            row = db.execute("SELECT (SELECT value FROM meta WHERE key='clock_offset_s'), (SELECT value FROM meta WHERE key='clock_checked_utc')").fetchone()
-            if not row[0] or not row[1] or datetime.now(timezone.utc) - datetime.strptime(row[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) > timedelta(days=7):
+            if alt is None:
                 raise SystemExit("Uhr des Akkus nicht lesbar und kein aktueller Messwert – abgebrochen")
-            offset = int(row[0])
+            offset = alt  # ohne Messung bleibt offen, ob die Uhr inzwischen gestellt wurde: keinen Sprung herausrechnen
             bmu_now = datetime.now(timezone.utc) + timedelta(seconds=offset)
             _say(f"Uhr des Akkus nicht lesbar – nehme den letzten Messwert vom {row[1]} UTC")
         # Versatz nur auf frische Einträge anwenden (wie lange die Uhr früher schon falsch ging, ist unbekannt)
-        fresh_from = (bmu_now - timedelta(days=args.fresh_days)).strftime("%Y-%m-%d %H:%M:%S")
+        frisch_ab = bmu_now.replace(tzinfo=None) - timedelta(days=args.fresh_days)
         sign = "+" if offset >= 0 else "−"
         _say(f"Uhr des Akkus: {sign}{abs(offset) // 60} min {abs(offset) % 60} s gegenüber der echten Zeit"
               + (f" – Einträge der letzten {args.fresh_days:g} Tage werden korrigiert" if abs(offset) > 5 else ""), flush=True)
@@ -436,6 +522,8 @@ def cmd_read(args, db, tz):
             label = "BMU" if unit == 0 else f"Turm {unit}"
             names = BMU_NAMES if unit == 0 else BMS_NAMES
             wrapped, prev_newest, unit_new, ends = False, None, 0, 0
+            if uhr:
+                uhr.vorn()
             db_newest = db.execute("SELECT MAX(ts_bms) FROM events WHERE unit = ? OR unit IS NULL", (unit,)).fetchone()[0]
             for page in range(args.pages):
                 if args.burst and page and page % args.burst == 0:
@@ -445,8 +533,20 @@ def cmd_read(args, db, tz):
                     _sleep(args.pause_s)
                     conn()
                 entries, ende, leer = retry(lambda b: b.log_page(unit))
+                if uhr and not uhr.neu_gemessen and any(uhr_sprung(*e) for e in entries):
+                    # Uhr gestellt, vielleicht gerade eben während dieses Laufs: einmal frisch messen
+                    try:
+                        offset, bmu_now = messen()
+                        uhr.messung(offset, bmu_now)
+                    except SystemExit:
+                        uhr = None
+                vers = uhr.seite(entries) if uhr else [offset] * len(entries)
+                if uhr and uhr.sprung and not uhr.gesagt:
+                    uhr.gesagt = True
+                    _say(f"{label}: Uhr des Akkus wurde um {abs(uhr.sprung) // 60} min {abs(uhr.sprung) % 60} s "
+                          f"{'zurück' if uhr.sprung > 0 else 'vor'}gestellt – die Einträge davor werden mit dem alten Versatz gerechnet", flush=True)
                 new = 0
-                for ts, code, b in entries:
+                for (ts, code, b), v in zip(entries, vers):
                     raw = " ".join(f"{x:02X}" for x in b)
                     name = names.get(code, f"Code {code}")
                     if args.dry_run:
@@ -454,7 +554,7 @@ def cmd_read(args, db, tz):
                         _say(f"  {label}  {ts} (Akku-Uhr)  {code:>3} {name:30s} {d.get('info') or ''} {raw}")
                         continue
                     new += store(db, tz, ts, code, name, raw, b, f"akku:{'bmu' if unit == 0 else 'bms' + str(unit)}", now, unit,
-                                 offset if ts >= fresh_from else None)
+                                 v if _zeit(ts) - timedelta(seconds=v - offset) >= frisch_ab else None)
                 db.commit()
                 unit_new += new
                 newest = entries[0][0] if entries else None
@@ -481,6 +581,8 @@ def cmd_read(args, db, tz):
                     _sleep(args.end_wait)
                     conn()
                     wrapped = True
+                    if uhr:
+                        uhr.vorn()
                 elif wrapped and entries and not args.dry_run and new < len(entries) and newest != prev_newest:
                     break  # vorn bis zu Bekanntem gelesen → fertig (eine wiederholte Seite zählt nicht)
                 elif page == 0 and db_newest and entries and new == 0 and not args.dry_run and not front:
