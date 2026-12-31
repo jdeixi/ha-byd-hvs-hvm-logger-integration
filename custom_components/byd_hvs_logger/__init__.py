@@ -444,15 +444,15 @@ class ArchivScheduler(_Listeners):
         Datenbank von einem lange unveränderten Sensor keinen Stand mehr hat (HA löscht nach der Aufbewahrungszeit).
         Ab 0.10.0 für alle Türme (1–3) und beide Zuordnungen (ein Turm: U, I … von der Anlage; mehrere: vom Turm) – so
         passt es immer zu dem, was der Lauf in der Datenbank findet; Sensoren, die es nicht gibt, fehlen einfach.
-        Ab 1.6.0 der Leistungssensor in W, auch wenn er in HA auf kW oder MW steht."""
-        ids = {eid for t in range(1, archiv_core.LOGS_MAX_TOWERS + 1) for multi in (False, True)
-               for eid in archiv_core.logs_entities(BYD_PREFIX, t, multi)[0].values()}
+        Ab 1.6.0 der Leistungssensor in W, auch wenn er in HA auf kW oder MW steht; ab 1.6.2 Temperaturen in °C, auch wenn
+        HA sie in °F oder K zeigt."""
+        ids = {eid: k for t in range(1, archiv_core.LOGS_MAX_TOWERS + 1) for multi in (False, True)
+               for k, eid in archiv_core.logs_entities(BYD_PREFIX, t, multi)[0].items()}
         states = ((eid, self.hass.states.get(eid)) for eid in sorted(ids))
         live = {eid: (st.state, st.last_changed.timestamp()) for eid, st in states if st is not None}
-        power = f"sensor.{BYD_PREFIX}_power"
-        if power in live:
-            unit = self.hass.states.get(power).attributes.get("unit_of_measurement")
-            live[power] = (archiv_core.leistung_w(live[power][0], unit), live[power][1])
+        for eid, (state, since) in live.items():
+            if fn := archiv_core.UNIT_FN.get(ids[eid]):
+                live[eid] = (fn(state, self.hass.states.get(eid).attributes.get("unit_of_measurement")), since)
         return live
 
     def logs_cannot(self) -> str | None:

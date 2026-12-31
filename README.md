@@ -66,6 +66,11 @@ Fehlt etwas, sagt es die Integration selbst: beim Einrichten und unter **Einstel
 2. **Einstellungen → Geräte & Dienste → Integration hinzufügen** → „BYD HVS/HVM Logger“.
    <br>[![Einrichtung starten](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)
 3. Im Dialog die Vorgaben bestätigen, siehe „Einrichten“. Es gibt nur eine Instanz.
+4. **Im letzten Fenster („Benennen und zuordnen“) keinen Bereich wählen und den Gerätenamen lassen**, einfach auf
+   „Überspringen und fertigstellen“. Sonst stellt Home Assistant den Bereich vor die Namen der Sensoren: Aus
+   `sensor.byd_hvs_hvm_logger_…` wird zum Beispiel `sensor.keller_byd_hvs_hvm_logger_…`, und die Automationen des
+   Kartenpakets finden sie nicht von selbst. Den Bereich kannst du danach am Gerät setzen. Fragt Home Assistant dabei, ob
+   es Entitäts-IDs neu erstellen soll, lehne ab.
 
 Ein Neustart ist beim ersten Einbau nicht nötig. Erscheint die Integration in Schritt 2 nicht, Home Assistant einmal
 neu starten. **Nach einem Update** Home Assistant neu starten.
@@ -156,6 +161,10 @@ Jede Nacht ab 00:20 schreibt die Integration den Vortag aus der Datenbank von Ho
   die eine Version vor 1.1.0 geschrieben hat, bleiben ohne diese Werte.
 - **Leistung in kW oder MW:** Ab 1.6.0 rechnet die Integration das für Tagesarchiv und Tageslogs um. Schon geschriebene Tage
   ändern sich nicht.
+- **Temperaturen in °F oder K:** Ab 1.6.2 stehen sie in Tagesarchiv und Tageslogs immer in °C, auch wenn Home Assistant °F
+  oder K anzeigt. Schon geschriebene Tage ändern sich nicht.
+- **Modul ausgebaut oder dazugebaut:** Ab 1.6.2 zählt für jeden Tag, welche Module es da gab. Bis 1.6.1 fehlten ab dem zweiten
+  Tag nach einem Ausbau alle Tage. Was Home Assistant davon noch hat (höchstens 9 Tage), holt der nächste Lauf nach.
 - **Fehler** (keine Modul-Sensoren von byd_hvs, Recorder läuft nicht) erscheinen als Meldung „Akku-Tagesarchiv
   fehlgeschlagen“ in der Seitenleiste. Die Integration versucht es stündlich neu; bei Erfolg verschwindet die Meldung.
 - **Sensor „Tagesarchiv“:** Zustand = neuester Tag im Archiv. Ist das nicht gestern, fehlt etwas.
@@ -666,6 +675,11 @@ If something is missing, the integration says so itself: during setup and under 
 2. **Settings → Devices & services → Add integration** → "BYD HVS/HVM Logger".
    <br>[![Start setup](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=byd_hvs_logger)
 3. Confirm the defaults in the dialog, see "Set up". There is only one instance.
+4. **In the last window ("Name and assign") do not choose an area and leave the device name as it is**, just press
+   "Skip and finish". Otherwise Home Assistant puts the area in front of the sensor names:
+   `sensor.byd_hvs_hvm_logger_…` becomes for example `sensor.basement_byd_hvs_hvm_logger_…`, and the automations of the
+   card package do not find them by themselves. You can set the area on the device afterwards. If Home Assistant then asks
+   whether to recreate entity IDs, decline.
 
 No restart is needed for the first install. If the integration is not offered in step 2, restart Home Assistant once.
 **After an update**, restart Home Assistant.
@@ -757,6 +771,10 @@ Every night from 00:20 the integration writes the previous day from the Home Ass
   tower and "disconnected". Days written by a version before 1.1.0 stay without these values.
 - **Power in kW or MW:** from 1.6.0 the integration converts it for the daily archive and the daily logs. Days already written
   do not change.
+- **Temperatures in °F or K:** from 1.6.2 they are always in °C in the daily archive and the daily logs, even if Home Assistant
+  shows °F or K. Days already written do not change.
+- **Module removed or added:** from 1.6.2 each day counts the modules that were there on that day. Up to 1.6.1 all days were
+  missing from the second day after a removal. The next run writes what Home Assistant still has (at most 9 days).
 - **Failures** (no module sensors from byd_hvs, recorder not running) appear as the notification "Battery daily
   archive failed" in the sidebar. The integration retries hourly; on success the notification disappears.
 - **Sensor "Daily archive":** state = newest day in the archive. If that is not yesterday, something is missing.

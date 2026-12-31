@@ -42,7 +42,7 @@ def _sleep(seconds):
     if STOP.wait(seconds):
         raise SystemExit("abgebrochen (Integration entladen oder Home Assistant fährt herunter)")
 
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 DEFAULT_OUT, DEFAULT_DB = "/config/byd_hvs_logger/archiv", "/config/home-assistant_v2.db"
 LOCK = ".akku_archiv.lock"      # Sperrdatei im Archivordner (Skript und Begleit-Integration)
 LOCK_MAX_S = 3600               # ältere Sperrdatei gilt als Rest eines abgebrochenen Laufs
@@ -389,7 +389,7 @@ def load_counters(con, energy, t_from, t_to):
 def capacity_pairs(idx):
     """Messungen der nutzbaren Kapazität aus den Ankern: Energie von leer bis voll (geladen) bzw. von voll bis leer
     (entnommen), über höchstens PAIR_DAYS Tage, alle Tage dazwischen vollständig (ecv ≥ 90 %, gs ≤ 2) und kaum
-    Energie in der Gegenrichtung (≤ PAIR_OTHER). Ergebnis am Tag des zweiten Ankers:
+    Energie in der Gegenrichtung (≤ PAIR_OTHER), nie über einen Aus- oder Einbau von Modulen hinweg. Ergebnis am Tag des zweiten Ankers:
     km = [{a, b (Unix-s), k ("l" = leer→voll, "v" = voll→leer), e (netto Wh), x (Gegenrichtung Wh), sa, sb (SOC)}].
     Gibt True zurück, wenn sich etwas geändert hat."""
     days = sorted(d for d, e in idx.items() if e.get("ix") == IX and "ein" in e)
@@ -403,6 +403,7 @@ def capacity_pairs(idx):
         cout += e["eout"]
         if e.get("ecv", 0) >= 90 and e.get("gs", 0) <= 2:
             ok_days.add(day)
+    form = {day: [len(m) for m in idx[day].get("bm") or []] for day in days}  # Module je Turm
     res = {}
     for x, y in zip(anchors, anchors[1:]):
         if x[1] == y[1]:
@@ -410,6 +411,8 @@ def capacity_pairs(idx):
         d0, d1 = date.fromisoformat(x[4]), date.fromisoformat(y[4])
         if (d1 - d0).days > PAIR_DAYS or not all((d0 + timedelta(days=k)).isoformat() in ok_days for k in range((d1 - d0).days + 1)):
             continue
+        if form[x[4]] and form[y[4]] and form[x[4]] != form[y[4]]:
+            continue  # dazwischen kam ein Modul weg oder dazu: Die Energie passt zu keiner der beiden Größen
         ein, eout = y[2] - x[2], y[3] - x[3]
         main, other = (ein, eout) if x[1] == "l" else (eout, ein)
         if main <= 0 or other > PAIR_OTHER * main:
@@ -490,6 +493,31 @@ def discover(con, prefix):
     return {t: [mods[k] for k in sorted(mods)] for t, mods in sorted(found.items())}
 
 
+def _lesbar(con, eid, a, b):
+    """Gab es an dem Tag [a, b) einen lesbaren Zustand dieses Sensors? Auch einer von vorher zählt, solange er noch gilt."""
+    m = con.execute("SELECT metadata_id FROM states_meta WHERE entity_id = ?", (eid,)).fetchone()
+    z = con.execute("SELECT state FROM states WHERE metadata_id = ? AND last_updated_ts < ? ORDER BY last_updated_ts DESC LIMIT 1",
+                    (m[0], b)).fetchone() if m else None
+    if not z or z[0] not in LOGS_BAD:
+        return bool(z)
+    return bool(con.execute("SELECT 1 FROM states WHERE metadata_id = ? AND last_updated_ts >= ? AND last_updated_ts < ? AND state IS NOT NULL "
+                            "AND state NOT IN ('unavailable', 'unknown', '') LIMIT 1", (m[0], a, b)).fetchone())
+
+
+def layout_tag(con, layout, a, b):
+    """Türme und Module, die es am Tag [a, b) gab. HA führt den Sensor eines ausgebauten Moduls noch lange als „nicht
+    verfügbar“ – bis 1.8.1 fehlten dadurch ab dem zweiten Tag alle Tage. Weg fällt nur, was am Ende der Zählung steht und den
+    ganzen Tag keinen lesbaren Zustand hatte: das letzte Modul eines Turms, der letzte Turm (nach einem Ausbau zählt byd_hvs neu
+    durch). Alles andere ist ein Ausfall und bleibt drin: eine Lücke mittendrin, oder wenn gar kein Modul Werte hat."""
+    out = {t: list(eids) for t, eids in sorted(layout.items())}
+    for eids in out.values():
+        while eids and not _lesbar(con, eids[-1], a, b):
+            eids.pop()
+    while out and not out[max(out)]:
+        del out[max(out)]
+    return out if out and all(out.values()) else layout
+
+
 def rows(con, eid, a, b, attrs=False):
     """Zeilen eines Sensors im Zeitraum [a, b) plus die letzte davor (für Treppenwerte am Tagesbeginn)."""
     m = con.execute("SELECT metadata_id FROM states_meta WHERE entity_id = ?", (eid,)).fetchone()
@@ -517,9 +545,20 @@ def leistung_w(state, unit):
     return state if x is None else str(round(x * k, 6))  # gerundet: 1.0015 kW sind 1001.5 W, nicht 1001.4999…
 
 
-def power_rows(con, eid, a, b):
-    """rows() für den Leistungssensor, Zustände in W. Die Einheit steht in den Attributen jeder Zeile und gilt je Zeile:
-    Sie kann mitten am Tag umgestellt worden sein."""
+def temperatur_c(state, unit):
+    """Zustand eines Temperatursensors in °C. byd_hvs liefert ganze °C; HA zeigt °F, wenn es auf US-Einheiten steht oder der
+    Sensor umgestellt ist (auch K). Je nach Fassung speichert HA dann „70“ (gerundet) oder „69.80000000000001“ (ungerundet):
+    Ohne Nachkommastelle kommen ganze °C zurück, sonst Zehntel – beides wird wieder „21“. In °C und ohne Einheit bleibt der
+    Text, wie er war; ebenso, was keine Zahl ist."""
+    x = num(state) if unit in ("°F", "K") else None
+    if x is None:
+        return state
+    return "%g" % (round((x - 32) / 1.8 if unit == "°F" else x - 273.15, 1 if "." in str(state) else 0) + 0.0)  # + 0.0: nie „-0“
+
+
+def power_rows(con, eid, a, b, fn=leistung_w):
+    """rows() für den Leistungssensor, Zustände in W – mit fn=temperatur_c für die Temperaturen, in °C. Die Einheit steht in den
+    Attributen jeder Zeile und gilt je Zeile: Sie kann mitten am Tag umgestellt worden sein."""
     units, out = {}, []
     for ts, s, js in rows(con, eid, a, b, attrs=True):
         if js not in units:
@@ -528,8 +567,17 @@ def power_rows(con, eid, a, b):
             except ValueError:
                 at = None
             units[js] = at.get("unit_of_measurement") if isinstance(at, dict) else None
-        out.append((ts, leistung_w(s, units[js]), None))
+        out.append((ts, fn(s, units[js]), None))
     return out
+
+
+# Reihen, deren Einheit sich in HA umstellen lässt, und wie sie wieder zur Einheit im Archiv kommen
+UNIT_FN = {"p": leistung_w, "tmin": temperatur_c, "tmax": temperatur_c, "tbatt": temperatur_c}
+
+
+def value_rows(con, k, eid, a, b):
+    """rows() für die Reihe k (Schlüssel wie in LOGS_NEED), wo nötig umgerechnet."""
+    return power_rows(con, eid, a, b, UNIT_FN[k]) if k in UNIT_FN else rows(con, eid, a, b)
 
 
 def step_at(series, t, ptr):
@@ -565,7 +613,7 @@ def build(con, d, layout, prefix):
         meta.append({"t": t, "modules": len(eids), "per": per or 0})
     if not mods or not all(mods):
         return None
-    oth = {k: [(ts, num(s)) for ts, s, _ in (power_rows if k == "p" else rows)(con, f"sensor.{prefix}_{name}", a, b)]
+    oth = {k: [(ts, num(s)) for ts, s, _ in value_rows(con, k, f"sensor.{prefix}_{name}", a, b)]
            for k, name in (("soc", "state_of_charge"), ("p", "power"), ("u", "battery_voltage"), ("tmin", "min_temperature"), ("tmax", "max_temperature"))}
     bals = [[(ts, s) for ts, s, _ in rows(con, f"sensor.{prefix}_tower_{m['t']}_balancing_status", a, b)] for m in meta]
     # ab 1.8.0, nur bei mehreren Türmen: Ladestand und Link-Spannung je Turm (Kurven und „getrennt“ beim Abspielen)
@@ -891,7 +939,7 @@ def logs_load(con, prefix, t, eids, a, b, live=None, carry=None, multi=False):
     HA löscht nach der Aufbewahrungszeit (meist 10 Tage) auch den letzten Stand eines Sensors, der sich seither nicht
     geändert hat (Akku im Winter in Ruhe: Leistung 0, Temperatur gleich). Dann fehlt der Startwert des Tages; er kommt
       live:  {entity_id: (Zustand jetzt, seit wann unverändert in Unix-s)} – gilt für alle Zeiten danach (Integration);
-             den Leistungssensor in W (leistung_w)
+             den Leistungssensor in W (leistung_w), Temperaturen in °C (temperatur_c), siehe UNIT_FN
       carry: {"t": Tagesbeginn, "v": {Schlüssel: Wert}} – Stand am Ende des Vortags aus dem vorigen Lauf (Merkliste),
              für diesen Turm (siehe _logs_carry)."""
     ok = lambda s: None if s in LOGS_BAD else s  # noqa: E731
@@ -919,7 +967,7 @@ def logs_load(con, prefix, t, eids, a, b, live=None, carry=None, multi=False):
     ids, tick = logs_entities(prefix, t, multi)
     vals = {}
     for k, eid in list(ids.items()) + [(e, e) for e in tick]:
-        ser = [(ts, ok(s)) for ts, s, _ in (power_rows if k == "p" else rows)(con, eid, a, b)]
+        ser = [(ts, ok(s)) for ts, s, _ in value_rows(con, k, eid, a, b)]
         if k in ids:
             lv = (live or {}).get(eid)
             if not ser and lv and lv[1] < b:
@@ -1036,6 +1084,23 @@ def _logs_carry(c, t, n):
     return {"t": c.get("t", 0), "v": v} if isinstance(v, dict) else None
 
 
+def _logs_geht(con, prefix, lay, live=None):
+    """Passen diese Türme und Module ins Format des BYD-Loggers, und gibt es alle Sensoren dafür?
+    Ergebnis: (Warnung oder None, {Turm: Sensoren aus logs_entities})."""
+    tw = sorted(lay)
+    if len(tw) > LOGS_MAX_TOWERS:
+        return f"Tageslogs: im Format des BYD-Loggers höchstens {LOGS_MAX_TOWERS} Türme (hier {len(tw)})", {}
+    if tw != list(range(1, len(tw) + 1)):
+        return "Tageslogs: Türme nicht lückenlos ab 1 (" + ", ".join(map(str, tw)) + ")", {}
+    if len({len(lay[x]) for x in tw}) > 1:
+        return ("Tageslogs: Türme mit verschieden vielen Modulen (" + ", ".join(str(len(lay[x])) for x in tw)
+                + ") – dafür gibt es im Format des BYD-Loggers keinen Platz"), {}
+    IDS = {x: logs_entities(prefix, x, len(tw) > 1)[0] for x in tw}
+    gone = list(dict.fromkeys(e for x in tw for k, _ in LOGS_NEED for e in [IDS[x][k]] if e not in (live or {})
+                              and not con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (e,)).fetchone()))
+    return ("Tageslogs: Sensoren fehlen (in byd_hvs deaktiviert?): " + ", ".join(gone) if gone else None), IDS
+
+
 def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget=None, extra=True):
     """Tageslogs für `days` (älteste zuerst) in den Ordner `logs` schreiben, soweit sie dort fehlen oder von diesem Skript
     stammen und unvollständig sind (heute „bis jetzt“). Ergebnis: (geschrieben [Text], Hinweise [Text], Warnung oder None).
@@ -1043,26 +1108,19 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
     dirp, why = logs_target(logs, out, db)
     if why:
         return [], [], "Tageslogs: " + why
-    tw = sorted(layout)
-    if len(tw) > LOGS_MAX_TOWERS:
-        return [], [], f"Tageslogs: im Format des BYD-Loggers höchstens {LOGS_MAX_TOWERS} Türme (hier {len(tw)})"
-    if tw != list(range(1, len(tw) + 1)):
-        return [], [], "Tageslogs: Türme nicht lückenlos ab 1 (" + ", ".join(map(str, tw)) + ")"
-    if len({len(layout[x]) for x in tw}) > 1:
-        return [], [], ("Tageslogs: Türme mit verschieden vielen Modulen (" + ", ".join(str(len(layout[x])) for x in tw)
-                        + ") – dafür gibt es im Format des BYD-Loggers keinen Platz")
-    multi = len(tw) > 1
-    IDS = {x: logs_entities(prefix, x, multi)[0] for x in tw}
-    ids = IDS[1]
-    gone = list(dict.fromkeys(e for x in tw for k, _ in LOGS_NEED for e in [IDS[x][k]] if e not in (live or {})
-                              and not con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (e,)).fetchone()))
-    if gone:
-        return [], [], "Tageslogs: Sensoren fehlen (in byd_hvs deaktiviert?): " + ", ".join(gone)
+    lays = {d: layout_tag(con, layout, *day_bounds(d)) for d in days}  # Module je Tag (Ausbau, Einbau)
+    geht = {d: _logs_geht(con, prefix, lay, live) for d, lay in lays.items()}
+    if geht and all(w for w, _ in geht.values()):
+        return [], [], geht[max(geht)][0]
     led = _logs_ledger(out)
     ld, static = led["dirs"].setdefault(dirp, {}), led.setdefault("static", {})
     start, done, notes, warn, dirty = time.time(), [], [], None, False
     for d in sorted(days):
-        key = d.strftime("%Y%m%d")
+        key, lay, (geht_nicht, IDS) = d.strftime("%Y%m%d"), lays[d], geht[d]
+        if geht_nicht:
+            notes.append(f"{d.isoformat()}: {geht_nicht[len('Tageslogs: '):]}")
+            continue
+        tw, multi, ids = sorted(lay), len(lay) > 1, IDS[1]
         names = [n for x in tw for n in [f"{key}_BYD_BMS{x}.log", f"{key}_BYD_BMS{x}_SEC.log"]
                  + ([f"{key}_BYD_BMS{x}_HA.log"] if extra else [])] + [f"{key}_BATT.log"]
         e_old = ld.get(d.isoformat()) or {}
@@ -1078,7 +1136,7 @@ def _logs_run(out, db, con, logs, layout, prefix, days, today, live=None, budget
             notes.append("weitere Tage beim nächsten Lauf")
             break
         a, b = day_bounds(d)
-        TV = [logs_load(con, prefix, x, layout[x], a, b, live, _logs_carry(led.get("carry"), x, len(tw)), multi) for x in tw]
+        TV = [logs_load(con, prefix, x, lay[x], a, b, live, _logs_carry(led.get("carry"), x, len(tw)), multi) for x in tw]
         vals = TV[0][1]
         for k, _ in LOGS_STATIC_SENSORS:  # ändern sich fast nie – HA hat dann nach 10 Tagen keinen Wert mehr
             last = next((v for _, v in reversed(vals.get(k) or []) if v is not None), None)
@@ -1289,7 +1347,7 @@ def _run(out, db, prefix, day, catchup, allow_today, energy=None, logs=None, log
             sys.exit(f"Keine Modul-Sensoren sensor.{prefix}_tower_<t>_module_<m> in der Datenbank – byd_hvs mit „Zelldaten pro Modul aggregieren“ einrichten.")
         done = []
         for d in days:
-            r = build(con, d, layout, prefix)
+            r = build(con, d, layout_tag(con, layout, *day_bounds(d)), prefix)
             if not r:
                 continue
             n, src = write_day(out, d, *r, idx, ch=ch, ek=ek)
