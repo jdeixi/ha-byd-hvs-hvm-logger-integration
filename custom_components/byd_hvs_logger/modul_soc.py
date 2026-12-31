@@ -36,6 +36,10 @@ numpy. Je Turm für sich:
 **Modul getauscht (ab 1.6.0):** Mit anderer Modul- oder Zellzahl fängt ein Turm von selbst neu an. Einen Tausch gegen ein
 gleiches Modul verrät nichts in den Daten; dafür gibt es die Option „Modul getauscht am“ (``lauf``, ``tausch``).
 
+**Modul ausgebaut (ab 1.6.3):** Der Sensor des letzten Moduls bleibt noch rund zehn Tage im Recorder, bis 1.6.2 gab es so lange kein
+Ergebnis. Als Ausbau gilt nur, wenn der Akku selbst weniger Module meldet und die überzähligen seit WEG_S keine Zellwerte haben –
+ein Turm, der neu anfängt, verliert alles Gelernte. byd_hvs zählt danach neu durch, darum wird nur ab dem Ausbau gelesen (``_module``).
+
 Geprüft ist das nur an einer HVS (Laden aus dem Netz im Winter, unter 5 A). Reine Funktionen und ein JSON-Zustand;
 blockierend (liest die Datenbank), darum im Executor aufrufen.
 """
@@ -77,6 +81,7 @@ MESS_SD = 0.3  # Streuung einer Messung (Ah, HVS)
 SPANNE_START, SPANNE_TAG = 0.45, 0.025  # Spanne (Ah, HVS): direkt nach einer Messung, Zuwachs je Tag
 ZU_ALT_TAGE = 42  # länger ohne Messung → keine Zahl
 UNBEKANNT_S = 2 * 3600  # Lücke in den Daten über so lange → Stand unbekannt bis zur nächsten Messung
+WEG_S = 86400  # ein Modul gilt erst als ausgebaut, wenn es so lange keine Zellwerte hat (und der Akku weniger Module meldet)
 LAUF_MAX_S = 20 * 3600  # ein offener Ladeabschnitt, der länger ist, wird verworfen
 FENSTER_S = 86400  # so viel wird auf einmal gelesen
 RUECKBLICK_S = 10 * 86400  # beim ersten Lauf so weit zurück (Recorder hält meist 10 Tage)
@@ -775,6 +780,42 @@ def _vor_tausch(tz: dict, tausch: tuple[str, float] | None) -> bool:
     return tausch is not None and tz.get("tausch") != tausch[0] and _seit(tz) < tausch[1]
 
 
+def _modulzahl(con, prefix: str, a: float, b: float) -> tuple[int | None, float | None]:
+    """Zahl der Module je Turm, die der Akku selbst meldet (byd_hvs, „Modules“), und seit wann sie gilt (None = im Zeitraum
+    immer gleich). Nicht verfügbar zählt nicht. (None, None): kein Wert im Recorder."""
+    n = seit = None
+    for ts, s, _ in ac.rows(con, f"sensor.{prefix}_modules", a, b):
+        x = ac.num(s)
+        if x is None or not x.is_integer() or x < 1:
+            continue
+        if n is not None and int(x) != n:
+            seit = ts
+        n = int(x)
+    return n, seit
+
+
+def _letzter_wert(con, eid: str, b: float) -> float | None:
+    """Wann ein Modul-Sensor zuletzt Zellwerte hatte. Ohne Zellwerte ist sein Zustand „unknown“, nach dem Entfernen leer."""
+    z = con.execute("SELECT s.last_updated_ts FROM states s JOIN states_meta m ON s.metadata_id = m.metadata_id WHERE m.entity_id = ? "
+                    "AND s.last_updated_ts < ? AND s.state IS NOT NULL AND s.state NOT IN ('unavailable', 'unknown', '') "
+                    "ORDER BY s.last_updated_ts DESC LIMIT 1", (eid, b)).fetchone()
+    return z[0] if z else None
+
+
+def _module(con, prefix: str, eids: list[str], tz: dict | None, a: float, ende: float) -> tuple[list[str], float]:
+    """Module, die der Turm jetzt hat, und ab wann ihre Nummern gelten (ab 1.6.3). HA kennt den Sensor eines ausgebauten Moduls noch
+    lange. Meldet der Akku weniger Module, die überzähligen haben aber erst kürzer als WEG_S keine Zellwerte, bleibt alles wie vorher."""
+    n, seit = _modulzahl(con, prefix, a, ende)
+    if n is None and isinstance(tz, dict):  # nicht (mehr) im Recorder: bei dem bleiben, was schon erkannt ist
+        n = len(tz.get("layout") or eids)
+    if n is None or n >= len(eids):
+        return eids, seit or 0.0
+    weg = [ts for eid in eids[n:] if (ts := _letzter_wert(con, eid, ende)) is not None]
+    if weg and ende - max(weg) < WEG_S:
+        return eids, seit or 0.0
+    return eids[:n], max([seit or 0.0] + [ts + BUENDEL_S for ts in weg])
+
+
 def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: dict | None = None,
          tausch: tuple[str, float] | None = None) -> dict:
     """Alles seit dem letzten Lauf nachholen (beim ersten Mal RUECKBLICK_S zurück, erst lernen, dann messen).
@@ -800,6 +841,7 @@ def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: 
         if not ac.rows(con, strom, ende - 3600, ende):
             if len(layout) == 1 and ac.rows(con, f"sensor.{prefix}_current", ende - 3600, ende):
                 strom = f"sensor.{prefix}_current"
+        eids, ab_modul = _module(con, prefix, eids, z["towers"].get(key), jetzt - RUECKBLICK_S, ende)
         per = _per_modul(con, eids, ende)
         if not per:
             if info is not None:
@@ -814,7 +856,7 @@ def lauf(con, prefix: str, zustand: dict | None, jetzt: float, stop=None, info: 
             z["towers"][key] = tz
         tz["lern"]["lang"] = True
         _neue_regel(tz)
-        start = max(jetzt - RUECKBLICK_S, tausch[1]) if tausch else jetzt - RUECKBLICK_S
+        start = max(jetzt - RUECKBLICK_S, ab_modul, tausch[1] if tausch else 0.0)
         # Zwei Merker, die 1.5.5 nicht kennt und stehen lässt: seit = Anfang des Gelernten, tausch = für diesen Tag geprüft
         if tz["lern"]["ab"] is None and tz["mess"]["ab"] is None:  # noch nichts gelesen
             tz["seit"], tz["tausch"] = start, None

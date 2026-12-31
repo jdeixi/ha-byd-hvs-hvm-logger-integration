@@ -247,7 +247,9 @@ Die ersten beiden kommen aus dem Tagesarchiv (`index.json`, nachts geschrieben),
 aufgeholt“ und „Rückstand je Modul“ zählen dann nur, was nach diesem Tag kam. „Schwächstes Modul“ ist danach leer, bis
 der Akku einmal auf höchstens 10 % war; „Rückstand je Modul“ lernt neu. Einen Tausch gegen ein gleiches Modul kann die
 Integration nicht selbst erkennen. Das Datum gilt für alle Türme. Zum Löschen den Haken bei „Datum „Modul getauscht am“ löschen“ setzen. Hat sich die Zahl der Module geändert, lernt
-„Rückstand je Modul“ von selbst neu.
+„Rückstand je Modul“ von selbst neu, nach einem Ausbau etwa einen Tag später. Bis 1.6.2 kam nach einem Ausbau kein Wert, solange Home
+Assistant den Sensor des alten Moduls noch kannte. Ab 1.6.3 zählt die Modulzahl, die der Akku selbst meldet; dafür muss der Recorder
+`sensor.byd_modules` von byd_hvs aufzeichnen (die Vorgabe).
 
 <details>
 <summary>Attribute der drei Sensoren</summary>
@@ -541,7 +543,7 @@ Module seines Turms. + = weniger geladen, − = mehr.
 | `grund`, `uebersprungen`, `letzte_messung` | je Turm: warum die letzte Ladung nicht gemessen wurde (`strom`, `zellen`, `r`). `zellen` heißt auch: Die Ladung begann zu knapp unter der Stufe oder endete, bevor alle Module durch waren |
 | `abfrage_abstand_s`, `abfrage_abstand_max_s` | je Turm der übliche Abstand der letzten Abfragen mit Strom (leer, bis fünf da sind, und nach dem Ändern des Intervalls) und die Grenze (80). Liegt der erste Wert darüber, lernt der Sensor so nicht. |
 | `rechnet`, `letzter_lauf`, `fehler` | ob ein Lauf gerade liest; `letzter_lauf` leer = der erste Lauf steht aus |
-| `ohne_ergebnis`, `hinweis` | Grund je ausgelassenem Turm (z. B. `keine_zellen`: ein Modul ohne Zellwerte in der letzten Stunde); `keine_module` = keine Modul-Sensoren im Recorder |
+| `ohne_ergebnis`, `hinweis` | Grund je ausgelassenem Turm (z. B. `keine_zellen`: ein Modul ohne Zellwerte in der letzten Stunde, nach einem Ausbau etwa einen Tag lang); `keine_module` = keine Modul-Sensoren im Recorder |
 | `verlust_ah_tag`, `verlust_unsicherheit` | je Turm und Modul: + = verliert mehr als der Median der Module, − = weniger; leer, solange gelernt wird |
 | `verlust_status` | `lernt`, `gelernt`, `keiner` (= sicher unter 30 mAh am Tag, bei HVM 65) |
 | `verlust_grenze_ah_tag`, `verlust_messungen`, `verlust_tage`, `verlust_min` | je Turm: diese Grenze, Zahl der Messungen und Tage, Mindestwerte |
@@ -859,7 +861,9 @@ The first two come from the daily archive (`index.json`, written at night), the 
 and "Module lag" then only count what came after that day. "Weakest module" is empty until the battery has been down to
 10 % or less once; "Module lag" starts learning again. The integration cannot detect a replacement by an identical
 module by itself. The date applies to all towers. To clear it, tick "Clear the date "Module replaced on"". If the number of modules has changed, "Module lag" starts learning
-again by itself.
+again by itself, about a day later after a removal. Up to 1.6.2 there was no value after a removal as long as Home Assistant still
+knew the sensor of the old module. From 1.6.3 the number of modules reported by the battery itself counts; for this the recorder must
+record `sensor.byd_modules` of byd_hvs (the default).
 
 <details>
 <summary>Attributes of the three sensors</summary>
@@ -1146,7 +1150,7 @@ modules in its tower. + = less charged, − = more.
 | `grund`, `uebersprungen`, `letzte_messung` | per tower: why the last charge was not measured (`strom` = current, `zellen` = cells, also: the charge began too close below the step or ended before all modules had crossed it, `r` = resistance) |
 | `abfrage_abstand_s`, `abfrage_abstand_max_s` | per tower the usual spacing of the last polls with current flowing (empty until there are five, and after changing the interval) and the limit (80). If the first is above the second, the sensor cannot learn. |
 | `rechnet`, `letzter_lauf`, `fehler` | whether a run is reading right now; `letzter_lauf` empty = the first run is still due |
-| `ohne_ergebnis`, `hinweis` | reason per skipped tower (e.g. `keine_zellen`: a module without cell values in the last hour); `keine_module` = no module sensors in the recorder |
+| `ohne_ergebnis`, `hinweis` | reason per skipped tower (e.g. `keine_zellen`: a module without cell values in the last hour, for about a day after a removal); `keine_module` = no module sensors in the recorder |
 | `verlust_ah_tag`, `verlust_unsicherheit` | per tower and module: + = loses more than the median of the modules, − = less; empty while learning |
 | `verlust_status` | `lernt` (learning), `gelernt` (learned), `keiner` (none = safely below 30 mAh per day, 65 on HVM) |
 | `verlust_grenze_ah_tag`, `verlust_messungen`, `verlust_tage`, `verlust_min` | per tower: that limit, number of measurements and days, minimum values |
