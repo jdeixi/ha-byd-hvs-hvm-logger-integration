@@ -731,7 +731,10 @@ def main():
     tzname = args.tz or ha_timezone() or "Europe/Berlin"
     if ZoneInfo is None:
         raise SystemExit("Python 3.9 oder neuer nötig (zoneinfo)")
-    tz = ZoneInfo(tzname)
+    try:
+        tz = ZoneInfo(tzname)
+    except Exception:  # falscher Name, oder der Rechner hat keine Zeitzonendaten
+        raise SystemExit(f"Zeitzone {tzname} unbekannt (unter Windows: pip install tzdata)") from None
     db = connect(args.db)
     if args.cmd == "import":
         if not args.files:
