@@ -195,7 +195,8 @@ an das Fenster „BMS-Log“ der Karte.
   läuft seit …“.
 - **Fehlversuch:** Ist der Akku nicht erreichbar, versucht es die Integration einmal nach 30 Minuten wieder. Danach
   gilt der gewählte Abstand.
-- **Uhr des Akkus:** Ihr Versatz wird gemessen und herausgerechnet.
+- **Uhr des Akkus:** Ihr Versatz wird gemessen und herausgerechnet. Wird sie gestellt (um mindestens eine Minute), stimmen ab 1.6.2 auch
+  die Einträge von davor, die erst danach gelesen werden. Schon gespeicherte Einträge bleiben, wie sie sind.
 - **Adresse des Akkus:** steht in den eigenen Einstellungen („Adresse des Akkus“, „Port des Akkus“). Vorgeschlagen
   wird die Adresse, die byd_hvs abfragt. Bekommt der Akku eine andere Adresse, hier **und** in byd_hvs ändern.
   Geprüft wird beim Speichern nur die Form, verbunden wird erst beim Lesen.
@@ -235,7 +236,8 @@ Drei Sensoren mit Langzeitstatistik. Der Blueprint `byd_akku_fruehwarnung.yaml` 
   Jahreszeiten vergleichbar. Gesunde Module liegen bei −5 bis −20 mV.
 - **„Nutzbare Kapazität“** (kWh): zuletzt gemessene Energie von voll bis leer, sonst von leer bis voll. Leer heißt:
   Die tiefste Zelle erreicht etwa 2,85 V und das BMS setzt 1 %. Voll heißt: Die höchste Zelle erreicht etwa 3,65 V
-  und das BMS setzt 100 %.
+  und das BMS setzt 100 %. Ungefähre Messungen, bei denen der Akku nur fast leer wurde (ab 1.6.2 im Tagesarchiv, in der Karte mit „≈“),
+  zählen hier nicht.
 - **„SOC-Sprung unten“** (Prozentpunkte): Beim Erreichen von „leer“ zeigte das BMS zuletzt noch so viel und setzte
   dann auf 1 %. Ein großer Sprung heißt: Das BMS rechnet mit mehr Energie, als die schwächste Zelle hergibt.
 
@@ -804,7 +806,8 @@ the "BMS log" window of the card.
   that time.
 - **Failed read:** if the battery cannot be reached, the integration tries once more after 30 minutes. After that the
   chosen interval applies.
-- **Battery clock:** its offset is measured and corrected for.
+- **Battery clock:** its offset is measured and corrected for. If it is set (by at least one minute), entries from before that are read
+  only afterwards also get the right time from 1.6.2. Entries already stored stay as they are.
 - **Battery address:** lives in the integration's own settings ("Battery address", "Battery port"). The address that
   byd_hvs polls is suggested. If the battery gets a different address, change it here **and** in byd_hvs. Only the
   format is checked on saving; the connection is made when reading.
@@ -845,7 +848,8 @@ its notifications.
   comparable across the seasons. Healthy modules are at −5 to −20 mV.
 - **"Usable capacity"** (kWh): latest measured energy from full to empty, otherwise from empty to full. Empty means:
   the lowest cell reaches about 2.85 V and the BMS sets 1 %. Full means: the highest cell reaches about 3.65 V and
-  the BMS sets 100 %.
+  the BMS sets 100 %. Approximate measurements where the battery only got almost empty (from 1.6.2 in the daily archive, "≈" in the
+  card) do not count here.
 - **"SOC jump at empty"** (percentage points): on reaching "empty" the BMS last still showed this much and then set
   1 %. A large jump means: the BMS counts on more energy than the weakest cell can give.
 
