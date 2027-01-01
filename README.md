@@ -165,7 +165,13 @@ Jede Nacht ab 00:20 schreibt die Integration den Vortag aus der Datenbank von Ho
   oder K anzeigt. Schon geschriebene Tage ändern sich nicht.
 - **Modul ausgebaut oder dazugebaut:** Ab 1.6.2 zählt für jeden Tag, welche Module es da gab. Bis 1.6.1 fehlten ab dem zweiten
   Tag nach einem Ausbau alle Tage. Was Home Assistant davon noch hat (höchstens 9 Tage), holt der nächste Lauf nach.
-- **Fehler** (keine Modul-Sensoren von byd_hvs, Recorder läuft nicht) erscheinen als Meldung „Akku-Tagesarchiv
+- **Sensoren von byd_hvs mit anderem Namen:** Ab 1.6.4 findet die Integration sie über ihre Kennung, auch nach einem Umbenennen. Bis 1.6.3
+  schrieb sie dann Tage ohne Ladestand und Leistung und meldete Erfolg. Was Home Assistant noch hat (höchstens 9 Tage), holt der nächste Lauf
+  nach. Fehlt der Ladestand oder die Leistung ganz (Sensor deaktiviert), sichert sie die Zellwerte und meldet einen Fehler. Das Skript des
+  Kartenpakets kennt nur die üblichen Namen.
+- **`index.json` beschädigt oder weg:** Ab 1.6.4 bricht der Lauf mit einer Meldung ab und überschreibt nichts. Die Datei aus einer Sicherung
+  zurückholen. Bis 1.6.3 begann das Verzeichnis dann neu, und die Karte kannte nur noch die letzten Tage.
+- **Fehler** (zum Beispiel keine Modul-Sensoren von byd_hvs, Recorder läuft nicht) erscheinen als Meldung „Akku-Tagesarchiv
   fehlgeschlagen“ in der Seitenleiste. Die Integration versucht es stündlich neu; bei Erfolg verschwindet die Meldung.
 - **Sensor „Tagesarchiv“:** Zustand = neuester Tag im Archiv. Ist das nicht gestern, fehlt etwas.
 
@@ -193,6 +199,11 @@ an das Fenster „BMS-Log“ der Karte.
 - **Schonend:** Je Lauf nur bis zu schon Bekanntem, höchstens 25 Seiten, in Häppchen mit Pausen, damit byd_hvs weiter
   abfragen kann. Die eigene Abfrage („⏱ Abfrage“) setzt so lange aus. Die Karte zeigt währenddessen „Lesevorgang
   läuft seit …“.
+- **Erster Lauf:** Er holt höchstens 500 Einträge je Turm. Ältere liest auch kein späterer Lauf nach. Den ganzen Verlauf holt einmal das Skript
+  des Kartenpakets (`read --pages 5000`). Wird ein Lauf abgebrochen (Integration neu geladen, Akku nicht erreichbar), liest der nächste ab
+  1.6.4 nach, was fehlt.
+- **Mehrere Türme:** Haben zwei Türme genau denselben Eintrag, steht er nur beim ersten. Bis 1.6.3 hörte das Lesen des zweiten Turms dort auf, und
+  ältere neue Einträge fehlten. Geprüft nur an einem nachgebauten Akku.
 - **Fehlversuch:** Ist der Akku nicht erreichbar, versucht es die Integration einmal nach 30 Minuten wieder. Danach
   gilt der gewählte Abstand.
 - **Uhr des Akkus:** Ihr Versatz wird gemessen und herausgerechnet. Wird sie gestellt (um mindestens eine Minute), stimmen ab 1.6.2 auch
@@ -779,7 +790,13 @@ Every night from 00:20 the integration writes the previous day from the Home Ass
   shows °F or K. Days already written do not change.
 - **Module removed or added:** from 1.6.2 each day counts the modules that were there on that day. Up to 1.6.1 all days were
   missing from the second day after a removal. The next run writes what Home Assistant still has (at most 9 days).
-- **Failures** (no module sensors from byd_hvs, recorder not running) appear as the notification "Battery daily
+- **byd_hvs sensors with a different name:** from 1.6.4 the integration finds them by their identifier, even after renaming. Up to 1.6.3 it
+  then wrote days without state of charge and power and reported success. The next run writes what Home Assistant still has (at most 9
+  days). If the state of charge or the power is missing altogether (sensor disabled), it saves the cell values and reports an error. The
+  script of the card package only knows the usual names.
+- **`index.json` damaged or gone:** from 1.6.4 the run stops with a message and overwrites nothing. Restore the file from a backup. Up to
+  1.6.3 the index then started again, and the card only knew the last few days.
+- **Failures** (for example no module sensors from byd_hvs, recorder not running) appear as the notification "Battery daily
   archive failed" in the sidebar. The integration retries hourly; on success the notification disappears.
 - **Sensor "Daily archive":** state = newest day in the archive. If that is not yesterday, something is missing.
 
@@ -806,6 +823,11 @@ the "BMS log" window of the card.
 - **Gentle:** each run only goes as far as known entries, at most 25 pages, in chunks with pauses so that byd_hvs can
   keep polling. The integration's own polling ("⏱ Polling") pauses meanwhile. The card shows "Reading since …" during
   that time.
+- **First read:** it fetches at most 500 entries per tower. No later read goes back further. The script of the card package fetches the whole
+  history once (`read --pages 5000`). If a read is interrupted (integration reloaded, battery not reachable), the next one reads what is
+  missing from 1.6.4.
+- **Several towers:** if two towers have exactly the same entry, it is only stored for the first. Up to 1.6.3 reading the second tower stopped
+  there, and older new entries were missing. Only tested on a simulated battery.
 - **Failed read:** if the battery cannot be reached, the integration tries once more after 30 minutes. After that the
   chosen interval applies.
 - **Battery clock:** its offset is measured and corrected for. If it is set (by at least one minute), entries from before that are read

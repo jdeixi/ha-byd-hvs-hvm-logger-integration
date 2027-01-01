@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from . import modul_soc
+from . import byd_namen, modul_soc
 from .const import CONF_MODUL_TAUSCH
 from .entity import device_info
 
@@ -146,9 +146,10 @@ class CapacitySensor(_HealthSensor):
         super().__init__(entry, "nutzbare_kapazitaet")
 
     def _nominal(self) -> float | None:
-        typ = self.hass.states.get("sensor.byd_battery_type")
+        typ = self.hass.states.get(byd_namen.echte_id(self.hass, "battery_type"))
         per = _KWH.get(typ.state) if typ else None
-        n = sum(1 for eid in self.hass.states.async_entity_ids("sensor") if _MODULE.fullmatch(eid))
+        ids = self.hass.states.async_entity_ids("sensor")
+        n = len({x for x in (*ids, *byd_namen.zuordnung(self.hass)) if _MODULE.fullmatch(x)})  # auch anders benannte (ab 1.6.4)
         return round(per * n, 2) if per and n else None
 
     @property

@@ -798,7 +798,7 @@ def _letzter_wert(con, eid: str, b: float) -> float | None:
     """Wann ein Modul-Sensor zuletzt Zellwerte hatte. Ohne Zellwerte ist sein Zustand „unknown“, nach dem Entfernen leer."""
     z = con.execute("SELECT s.last_updated_ts FROM states s JOIN states_meta m ON s.metadata_id = m.metadata_id WHERE m.entity_id = ? "
                     "AND s.last_updated_ts < ? AND s.state IS NOT NULL AND s.state NOT IN ('unavailable', 'unknown', '') "
-                    "ORDER BY s.last_updated_ts DESC LIMIT 1", (eid, b)).fetchone()
+                    "ORDER BY s.last_updated_ts DESC LIMIT 1", (ac.echt(con, eid), b)).fetchone()
     return z[0] if z else None
 
 

@@ -85,13 +85,17 @@ def summary_only(db_path: str, tz_name: str) -> dict | None:
 
 
 def read(db_path: str, json_out: str, host: str, port: int, units: list[int], tz_name: str,
-         days: int = 90, **overrides) -> dict:
-    """Ein Lesevorgang wie `byd_bmslog.py read … --json-out …`. Ergebnis: ok, result, new, summary, skipped."""
+         days: int = 90, stop: threading.Event | None = None, **overrides) -> dict:
+    """Ein Lesevorgang wie `byd_bmslog.py read … --json-out …`. Ergebnis: ok, result, new, summary, skipped.
+    stop: eigenes Abbruch-Signal dieses Laufs (ab 1.6.4). Mit dem gemeinsamen core.STOP lief ein alter Lauf nach einem Neuladen
+    manchmal weiter: Der neue Eintrag setzte es zurück, bevor der alte es gesehen hatte."""
     if not _RUN.acquire(blocking=False):
         return {"ok": False, "skipped": True, "result": "übersprungen – es läuft schon ein Lesevorgang"}
+    core.LAUF.stop = stop
     try:
         return _read(db_path, json_out, host, port, units, tz_name, days, overrides)
     finally:
+        core.LAUF.stop = None  # der Thread gehört dem Executor und bekommt danach andere Aufträge
         _RUN.release()
 
 

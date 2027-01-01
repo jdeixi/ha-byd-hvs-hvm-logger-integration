@@ -74,8 +74,9 @@ class Zeilen:
 class Verbindung:
     """Wie sqlite3.Connection für archiv_core: execute(sql mit ?, Parameter) → Zeilen; close() gibt nichts frei."""
 
-    def __init__(self, ausfuehren: Ausfuehren) -> None:
+    def __init__(self, ausfuehren: Ausfuehren, namen: dict[str, str] | None = None) -> None:
         self._aus = ausfuehren
+        self.namen = namen or {}  # {übliche ID: echte ID}, siehe byd_namen und archiv_core.echt (ab 1.6.4)
 
     def execute(self, sql: str, params: Sequence[Any] | None = ()) -> Zeilen:
         text, werte = benannt(sql, params)
@@ -85,11 +86,18 @@ class Verbindung:
         """Nichts zu tun: Jede Abfrage hat ihre eigene Sitzung."""
 
 
-def fuer_recorder(hass: Any, stop: threading.Event, warten_s: float = WARTEN_S) -> Callable[[str], Verbindung]:
+def fuer_recorder(hass: Any, stop: threading.Event, warten_s: float = WARTEN_S,
+                  namen: dict[str, str] | None = None) -> Callable[[str], Verbindung]:
     """CONNECT für archiv_core: eine Verbindung, deren Abfragen über die Recorder-Sitzung von HA laufen.
 
     Nur aus einem Executor-Thread benutzen (nie aus der Ereignisschleife – dort würde das Warten sie anhalten).
-    ``stop`` (archiv_core.STOP) bricht das Warten ab, wenn die Integration entladen wird oder HA herunterfährt."""
+    ``stop`` (je Eintrag ein eigenes Signal) bricht das Warten ab, wenn die Integration entladen wird oder HA herunterfährt.
+    ``namen``: Zuordnung aus byd_namen für Sensoren von byd_hvs, die anders heißen als üblich."""
+
+    def ohne_ids(text: str) -> str:  # SQLAlchemy nennt im Fehler die Parameter; echte IDs können die Seriennummer enthalten
+        for soll, ist in (namen or {}).items():
+            text = text.replace(ist, soll)
+        return text
 
     def ausfuehren(sql: str, werte: dict[str, Any]) -> list[tuple]:
         if getattr(hass, "loop_thread_id", None) == threading.get_ident():
@@ -133,9 +141,9 @@ def fuer_recorder(hass: Any, stop: threading.Event, warten_s: float = WARTEN_S) 
         except concurrent.futures.CancelledError as err:
             raise LeseFehler("Abfrage abgebrochen") from err
         except Exception as err:  # noqa: BLE001 – SQLAlchemy, Recorder nicht bereit … → ein Fehler für archiv_core
-            raise LeseFehler(f"{type(err).__name__}: {err}") from err
+            raise LeseFehler(ohne_ids(f"{type(err).__name__}: {err}")) from err
 
-    return lambda _db: Verbindung(ausfuehren)
+    return lambda _db: Verbindung(ausfuehren, namen)
 
 
 def dialekt(hass: Any) -> str | None:

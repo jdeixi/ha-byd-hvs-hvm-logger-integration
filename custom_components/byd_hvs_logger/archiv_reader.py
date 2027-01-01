@@ -48,19 +48,21 @@ class _mit:
 
 
 def run(db_path: str, out_dir: str, tz_name: str, catchup: int, energy: tuple[str, str] | None = None,
-        logs: str | None = None, live: dict | None = None, con: Callable | None = None) -> dict:
+        logs: str | None = None, live: dict | None = None, con: Callable | None = None, stand: dict | None = None) -> dict:
     """Ein Lauf wie `akku_archiv.py --catchup N [--energy-in … --energy-out …] [--logs ORDNER]`.
     logs: Ordner für die Tageslogs im Format des BYD-Loggers (None = aus); live: Zustände der Akku-Sensoren jetzt
     {entity_id: (Zustand, seit wann unverändert)} als Startwerte, wenn die Datenbank keinen Stand mehr hat.
-    con: Lese-Verbindung (archiv_core.CONNECT), siehe oben.
+    con: Lese-Verbindung (archiv_core.CONNECT), siehe oben. stand: wie live, auch ohne Tageslogs – daran erkennt der Lauf, ob
+    Ladestand und Leistung fehlen oder nur lange gleich geblieben sind (ab 1.6.4).
     Ergebnis: ok, skipped, result (Text), done (Tage), filled, logs (Tage mit Tageslogs)."""
     if not _RUN.acquire(blocking=False):
         return {"ok": True, "skipped": True, "result": "übersprungen – es läuft schon ein Lauf", "done": [], "filled": 0, "logs": []}
     m = _mit(con)
     try:
-        r = core.run(out_dir, db_path, tzname=tz_name, catchup=catchup, energy=energy, logs=logs or None, logs_live=live)
-        # warn: Tag geschrieben, aber die Akku-Zähler waren nicht lesbar oder die Tageslogs gingen nicht (Zielordner,
-        # Sensoren) → als Fehler melden (Meldung, stündlich neuer Versuch)
+        r = core.run(out_dir, db_path, tzname=tz_name, catchup=catchup, energy=energy, logs=logs or None, logs_live=live,
+                     stand=stand)
+        # warn: Tag geschrieben, aber die Akku-Zähler waren nicht lesbar, Ladestand oder Leistung fehlen (ab 1.6.4) oder die
+        # Tageslogs gingen nicht (Zielordner, Sensoren) → als Fehler melden (Meldung, stündlich neuer Versuch)
         return {"ok": not r.get("warn"), "skipped": r["skipped"], "result": r["text"], "done": r["done"], "filled": r["filled"],
                 "logs": r.get("logs", [])}
     except SystemExit as err:  # Datenbank nicht lesbar, keine Modul-Sensoren … – normaler Ausgang, kein Absturz

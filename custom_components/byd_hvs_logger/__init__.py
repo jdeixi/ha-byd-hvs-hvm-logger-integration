@@ -66,7 +66,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import (adresse, archiv_core, archiv_import, archiv_reader, bmslog_core, bmslog_reader, health, modul_soc, pruefung,
+from . import (adresse, archiv_core, archiv_import, archiv_reader, bmslog_reader, byd_namen, health, modul_soc, pruefung,
                recorder_lesen)
 from .const import (ARCHIV_AT, ARCHIV_CATCHUP, ARCHIV_DIR, ARCHIV_NOTIFY_ID, ARCHIV_SERVICE, ARCHIV_SOURCES,
                     BMS_DB_NEW, BMS_DB_OLD, BMS_DEFAULT, BMS_PAGES, BMS_RETRY_MIN, BMS_SERVICE, BMSLOG_FILE,
@@ -112,8 +112,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(BmsLogView(hass, data_dir))
         hass.data[_VIEWS] = True
     poller = Poller(hass, entry)
-    bmslog_core.STOP.clear()
-    archiv_core.STOP.clear()
     bms = BmsScheduler(hass, entry, data_dir)
     await bms.async_load()
     hl = Health(hass, entry, data_dir)
@@ -131,7 +129,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     bms.apply(entry.options.get(CONF_BMS, BMS_DEFAULT))
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     # Home Assistant fährt herunter: laufendes Lesen sofort beenden (Wartezeiten bis 150 s; Archiv: Warten auf die Datenbank)
-    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _stop_reading))
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, bms.bei_stop))
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, archiv.bei_stop))
     kennzahlen.async_start()  # Kennzahl-Sensoren (ab 0.9.0): Quellen von byd_hvs verfolgen, vor den Plattformen
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     hinweise.async_start()  # Hinweise unter „Reparaturen“ (ab 0.8.0): prüft erst nach dem Start von HA
@@ -174,12 +173,6 @@ async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if ms is not None and ms.tausch_geaendert() and ms.aktiv():
         # wartet auf einen laufenden Lauf (der kennt den neuen Tag noch nicht) und rechnet dann mit dem neuen
         entry.async_create_background_task(hass, ms.async_run(), "byd_hvs_logger Rückstand je Modul nach Modul-Tausch")
-
-
-@callback
-def _stop_reading(_event) -> None:
-    bmslog_core.STOP.set()
-    archiv_core.STOP.set()
 
 
 def _make_dirs(data_dir: Path) -> None:
@@ -229,6 +222,7 @@ class BmsScheduler(_Listeners):
         self._unsub = None
         self._unsub_sum = None
         self._run_lock = asyncio.Lock()
+        self._stop = threading.Event()  # eigenes Abbruch-Signal je Eintrag, wie in ModulSoc (ab 1.6.4)
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -254,7 +248,7 @@ class BmsScheduler(_Listeners):
         return adresse.aus_optionen(self.entry.options)
 
     def _units(self) -> list[int]:
-        st = self.hass.states.get("sensor.byd_towers")
+        st = self.hass.states.get(byd_namen.echte_id(self.hass, "towers"))
         try:
             n = int(float(st.state)) if st else 1
         except ValueError:
@@ -310,7 +304,12 @@ class BmsScheduler(_Listeners):
         if self._unsub_sum:
             self._unsub_sum()
             self._unsub_sum = None
-        bmslog_core.STOP.set()
+        self._stop.set()
+
+    @callback
+    def bei_stop(self, _event) -> None:
+        """Home Assistant fährt herunter: ein laufendes Lesen sofort beenden."""
+        self._stop.set()
 
     async def _check(self, _now) -> None:
         nxt = self.next_run
@@ -352,7 +351,7 @@ class BmsScheduler(_Listeners):
             try:
                 res = await self.hass.async_add_executor_job(partial(
                     bmslog_reader.read, self.db_path, self.json_path, host, port, self._units(),
-                    str(self.hass.config.time_zone), pages=BMS_PAGES))
+                    str(self.hass.config.time_zone), stop=self._stop, pages=BMS_PAGES))
             finally:
                 self.reading = False
             self.result = res.get("result")
@@ -398,6 +397,7 @@ class ArchivScheduler(_Listeners):
         self._store: Store = Store(hass, 1, f"{DOMAIN}.archiv")
         self._unsub = None
         self._run_lock = asyncio.Lock()
+        self._stop = threading.Event()  # eigenes Abbruch-Signal je Eintrag, wie in ModulSoc (ab 1.6.4)
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -443,16 +443,18 @@ class ArchivScheduler(_Listeners):
         """Zustände der Akku-Sensoren jetzt, mit „seit wann unverändert“: Startwerte für die Tageslogs, wenn die
         Datenbank von einem lange unveränderten Sensor keinen Stand mehr hat (HA löscht nach der Aufbewahrungszeit).
         Ab 0.10.0 für alle Türme (1–3) und beide Zuordnungen (ein Turm: U, I … von der Anlage; mehrere: vom Turm) – so
-        passt es immer zu dem, was der Lauf in der Datenbank findet; Sensoren, die es nicht gibt, fehlen einfach.
+        passt es immer zu dem, was der Lauf in der Datenbank findet; Sensoren, die es nicht gibt, fehlen einfach. Die Schlüssel
+        sind die üblichen Namen, auch wenn ein Sensor anders heißt (ab 1.6.4, byd_namen).
         Ab 1.6.0 der Leistungssensor in W, auch wenn er in HA auf kW oder MW steht; ab 1.6.2 Temperaturen in °C, auch wenn
         HA sie in °F oder K zeigt."""
         ids = {eid: k for t in range(1, archiv_core.LOGS_MAX_TOWERS + 1) for multi in (False, True)
                for k, eid in archiv_core.logs_entities(BYD_PREFIX, t, multi)[0].items()}
-        states = ((eid, self.hass.states.get(eid)) for eid in sorted(ids))
-        live = {eid: (st.state, st.last_changed.timestamp()) for eid, st in states if st is not None}
+        namen = byd_namen.zuordnung(self.hass)
+        states = {eid: st for eid in sorted(ids) if (st := self.hass.states.get(namen.get(eid, eid))) is not None}
+        live = {eid: (st.state, st.last_changed.timestamp()) for eid, st in states.items()}
         for eid, (state, since) in live.items():
             if fn := archiv_core.UNIT_FN.get(ids[eid]):
-                live[eid] = (fn(state, self.hass.states.get(eid).attributes.get("unit_of_measurement")), since)
+                live[eid] = (fn(state, states[eid].attributes.get("unit_of_measurement")), since)
         return live
 
     def logs_cannot(self) -> str | None:
@@ -476,7 +478,7 @@ class ArchivScheduler(_Listeners):
 
     def _con(self):
         """Lese-Verbindung für archiv_core: jede Abfrage über die Recorder-Sitzung von HA (recorder_lesen)."""
-        return recorder_lesen.fuer_recorder(self.hass, archiv_core.STOP)
+        return recorder_lesen.fuer_recorder(self.hass, self._stop, namen=byd_namen.zuordnung(self.hass))
 
     def cannot_run(self) -> str | None:
         """Grund, warum jetzt nicht geschrieben werden kann (für den Knopf), sonst None."""
@@ -493,7 +495,12 @@ class ArchivScheduler(_Listeners):
         if self._unsub:
             self._unsub()
             self._unsub = None
-        archiv_core.STOP.set()
+        self._stop.set()
+
+    @callback
+    def bei_stop(self, _event) -> None:
+        """Home Assistant fährt herunter: das Warten auf die Datenbank sofort beenden."""
+        self._stop.set()
 
     async def _check(self, _now) -> None:
         src = self.source
@@ -522,6 +529,8 @@ class ArchivScheduler(_Listeners):
                 ok, result = await (self._run_script() if self.source == "skript" else self._run_intern())
             finally:
                 self.writing = False
+            if not ok and self._stop.is_set():  # entladen oder HA fährt herunter: kein Fehler – der neue Eintrag holt den Lauf nach
+                return False
             self.last, self.ok, self.result = dt_util.utcnow(), ok, result
             await self._store.async_save({"last": self.last.isoformat(), "ok": ok, "result": result})
             (_LOGGER.info if ok else _LOGGER.warning)("Tagesarchiv: %s", result)
@@ -535,10 +544,11 @@ class ArchivScheduler(_Listeners):
         if why:
             return False, f"Fehler: {why}"
         logs = self.logs_dir
-        extra = (logs, self._live()) if logs else ()  # ohne Tageslogs der Aufruf wie bisher
+        stand = self._live()
+        extra = (logs, stand) if logs else ()  # ohne Tageslogs der Aufruf wie bisher
         res = await self.hass.async_add_executor_job(
             partial(archiv_reader.run, path, self.out_dir, str(self.hass.config.time_zone), ARCHIV_CATCHUP, self.energy, *extra,
-                    con=self._con()))
+                    con=self._con(), stand=stand))
         return res["ok"], res["result"]
 
     async def async_logs_today(self) -> tuple[bool, str]:
@@ -566,7 +576,7 @@ class ArchivScheduler(_Listeners):
         logs_nur_hvs, logs_tuerme); alles Weitere kommt als Text in logs_bad."""
         if not os.path.isabs(folder):
             return "logs_pfad", {}
-        typ, towers = self.hass.states.get(f"sensor.{BYD_PREFIX}_battery_type"), self.hass.states.get(f"sensor.{BYD_PREFIX}_towers")
+        typ, towers = (self.hass.states.get(byd_namen.echte_id(self.hass, x)) for x in ("battery_type", "towers"))
         if typ is not None and typ.state not in ("unknown", "unavailable", "") and typ.state.upper() != "HVS":
             return "logs_nur_hvs", {"typ": typ.state}
         if towers is not None and towers.state.isdigit() and int(towers.state) > archiv_core.LOGS_MAX_TOWERS:
@@ -678,8 +688,8 @@ class Poller:
 
     async def _tick(self, _now) -> None:
         rt = getattr(self.entry, "runtime_data", None)
-        if rt is not None and rt.bms.reading:
-            return  # BMS-Log wird gerade gelesen: byd_hvs nicht dazwischen verbinden lassen
+        if (rt is not None and rt.bms.reading) or bmslog_reader.busy():
+            return  # BMS-Log wird gerade gelesen (auch noch vom alten Eintrag): byd_hvs nicht dazwischen verbinden lassen
         target = self._target()
         if not target:
             _LOGGER.debug("byd_hvs nicht gefunden – nichts anzustoßen")
@@ -854,7 +864,7 @@ class ModulSoc(_Listeners):
             self.rechnet = True
             self._notify()
             try:
-                con = recorder_lesen.fuer_recorder(self.hass, self._stop)(None)
+                con = recorder_lesen.fuer_recorder(self.hass, self._stop, namen=byd_namen.zuordnung(self.hass))(None)
                 try:
                     z = await self.hass.async_add_executor_job(
                         modul_soc.lauf, con, BYD_PREFIX, copy.deepcopy(self.zustand), time.time(), self._stop, info,

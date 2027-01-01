@@ -7,6 +7,7 @@ In Home Assistant: Ausgaben gehen ins Protokoll (_say), Wartezeiten enden sofort
 import argparse
 import bisect
 import json
+import math
 import os
 import re
 import sqlite3
@@ -26,6 +27,7 @@ import threading as _threading
 
 _LOGGER = _logging.getLogger(__name__)
 STOP = _threading.Event()  # gesetzt → laufendes Lesen bricht bei der nächsten Wartezeit ab
+LAUF = _threading.local()  # LAUF.stop: eigenes Abbruch-Signal des Laufs in diesem Thread, statt STOP (bmslog_reader)
 
 
 def _say(*args, **kwargs):
@@ -39,10 +41,10 @@ def _say(*args, **kwargs):
 
 def _sleep(seconds):
     """time.sleep-Ersatz, der beim Stopp sofort abbricht."""
-    if STOP.wait(seconds):
+    if (getattr(LAUF, "stop", None) or STOP).wait(seconds):
         raise SystemExit("abgebrochen (Integration entladen oder Home Assistant fährt herunter)")
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 DEFAULT_OUT, DEFAULT_DB = "/config/byd_hvs_logger/archiv", "/config/home-assistant_v2.db"
 LOCK = ".akku_archiv.lock"      # Sperrdatei im Archivordner (Skript und Begleit-Integration)
 LOCK_MAX_S = 3600               # ältere Sperrdatei gilt als Rest eines abgebrochenen Laufs
@@ -502,6 +504,8 @@ def backfill(out_dir, idx, budget=25.0, ch=None, ek=None):
         for k in EN_KEYS:
             e.pop(k, None)
         e.update(met or {"ix": IX, **({"ek": ek} if ek else {})})
+        if e.get("fehlt"):
+            _merken(e, e["fehlt"])
         n += 1
     return n
 
@@ -525,11 +529,21 @@ def connect(db):
     raise SystemExit("Datenbank nicht lesbar (keine Verbindung zum Recorder von Home Assistant)")
 
 
+def echt(con, eid):
+    """Die Entitäts-ID, unter der dieser Sensor in der Datenbank steht. Alles hier rechnet mit den üblichen Namen von byd_hvs
+    (sensor.<prefix>_…). Heißen sie in HA anders, gibt die Begleit-Integration der Verbindung eine Zuordnung mit:
+    con.namen = {üblicher Name: echte ID} (ab 1.10.0). Die echte ID kann die Seriennummer enthalten: nie ausgeben."""
+    return (getattr(con, "namen", None) or {}).get(eid, eid)
+
+
 def discover(con, prefix):
-    """Türme/Module aus states_meta: {t: [entity_id Modul 1, 2, …]}"""
+    """Türme/Module aus states_meta: {t: [entity_id Modul 1, 2, …]} – mit den üblichen Namen, siehe echt()"""
     rx = re.compile(rf"^sensor\.{re.escape(prefix)}_tower_(\d+)_module_(\d+)$")
     found = {}
-    for (eid,) in con.execute("SELECT entity_id FROM states_meta WHERE entity_id LIKE ?", (f"sensor.{prefix}_tower_%_module_%",)):
+    eids = [eid for (eid,) in con.execute("SELECT entity_id FROM states_meta WHERE entity_id LIKE ?", (f"sensor.{prefix}_tower_%_module_%",))]
+    eids += [eid for eid, ist in (getattr(con, "namen", None) or {}).items()
+             if rx.match(eid) and con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (ist,)).fetchone()]
+    for eid in eids:
         m = rx.match(eid)
         if m:
             found.setdefault(int(m.group(1)), {})[int(m.group(2))] = eid
@@ -538,13 +552,46 @@ def discover(con, prefix):
 
 def _lesbar(con, eid, a, b):
     """Gab es an dem Tag [a, b) einen lesbaren Zustand dieses Sensors? Auch einer von vorher zählt, solange er noch gilt."""
-    m = con.execute("SELECT metadata_id FROM states_meta WHERE entity_id = ?", (eid,)).fetchone()
+    m = con.execute("SELECT metadata_id FROM states_meta WHERE entity_id = ?", (echt(con, eid),)).fetchone()
     z = con.execute("SELECT state FROM states WHERE metadata_id = ? AND last_updated_ts < ? ORDER BY last_updated_ts DESC LIMIT 1",
                     (m[0], b)).fetchone() if m else None
     if not z or z[0] not in LOGS_BAD:
         return bool(z)
     return bool(con.execute("SELECT 1 FROM states WHERE metadata_id = ? AND last_updated_ts >= ? AND last_updated_ts < ? AND state IS NOT NULL "
                             "AND state NOT IN ('unavailable', 'unknown', '') LIMIT 1", (m[0], a, b)).fetchone())
+
+
+MUSS = ("state_of_charge", "power")  # ohne Ladestand oder Leistung ist ein Tag im Archiv unvollständig (ab 1.10.0)
+WORT = {"state_of_charge": "Ladestand", "power": "Leistung"}
+
+
+def ohne_werte(con, prefix, a, b, stand=None):
+    """Welche Sensoren aus MUSS am Tag [a, b) keinen einzigen Wert haben, obwohl es Zellwerte gibt: in byd_hvs deaktiviert oder in
+    HA umbenannt. stand: {üblicher Name: (Zustand jetzt, …)} aus HA. Was dort einen Wert hat, fehlt nicht: HA löscht nach der
+    Aufbewahrungszeit auch den letzten Stand eines Sensors, der sich seither nicht geändert hat (Akku im Winter in Ruhe). Das Skript
+    hat keinen stand: Dort zählt es nur, wenn es den Ladestand unter einem anderen Namen gibt."""
+    weg = [n for n in MUSS if not _lesbar(con, f"sensor.{prefix}_{n}", a, b)]
+    if stand is not None:
+        return [n for n in weg if num((stand.get(f"sensor.{prefix}_{n}") or (None,))[0]) is None]
+    return weg if "state_of_charge" in weg and con.execute(
+        "SELECT 1 FROM states_meta WHERE entity_id LIKE ? AND entity_id != ? LIMIT 1",
+        (f"sensor.%{prefix}%state_of_charge%", f"sensor.{prefix}_state_of_charge")).fetchone() else []
+
+
+def _luecke(e):
+    """Was diesem Tag im Index fehlt ([] = nichts). Bis 1.9.0 stand es nicht dabei, zu erkennen an Ladestand bzw. Leistung ganz ohne Werte."""
+    return e.get("fehlt") or [n for n, x in (("state_of_charge", e.get("socMin") is None), ("power", e.get("ecv") == 0)) if x]
+
+
+def _merken(e, fehlt):
+    """Im Index festhalten, was fehlt. Ohne Leistung gibt es keine Energie vom BMS: „0 Wh“ wäre falsch."""
+    e.pop("fehlt", None)
+    e["complete"] = not fehlt
+    if fehlt:
+        e["fehlt"] = list(fehlt)
+        if "power" in fehlt and e.get("es") != "wr":
+            for k in ("ein", "eout", "kd", "ks"):
+                e.pop(k, None)
 
 
 def layout_tag(con, layout, a, b):
@@ -563,7 +610,7 @@ def layout_tag(con, layout, a, b):
 
 def rows(con, eid, a, b, attrs=False):
     """Zeilen eines Sensors im Zeitraum [a, b) plus die letzte davor (für Treppenwerte am Tagesbeginn)."""
-    m = con.execute("SELECT metadata_id FROM states_meta WHERE entity_id = ?", (eid,)).fetchone()
+    m = con.execute("SELECT metadata_id FROM states_meta WHERE entity_id = ?", (echt(con, eid),)).fetchone()
     if not m:
         return []
     sel = ("SELECT s.last_updated_ts, s.state, a.shared_attrs FROM states s LEFT JOIN state_attributes a "
@@ -574,10 +621,12 @@ def rows(con, eid, a, b, attrs=False):
 
 
 def num(s):
+    """Zahl oder None. „nan“ und „inf“ sind keine Messwerte (ab 1.10.0; vorher brach ein einziges „nan“ den ganzen Lauf ab)."""
     try:
-        return float(s)
+        x = float(s)
     except (TypeError, ValueError):
         return None
+    return x if math.isfinite(x) else None
 
 
 def leistung_w(state, unit):
@@ -1140,7 +1189,7 @@ def _logs_geht(con, prefix, lay, live=None):
                 + ") – dafür gibt es im Format des BYD-Loggers keinen Platz"), {}
     IDS = {x: logs_entities(prefix, x, len(tw) > 1)[0] for x in tw}
     gone = list(dict.fromkeys(e for x in tw for k, _ in LOGS_NEED for e in [IDS[x][k]] if e not in (live or {})
-                              and not con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (e,)).fetchone()))
+                              and not con.execute("SELECT 1 FROM states_meta WHERE entity_id = ?", (echt(con, e),)).fetchone()))
     return ("Tageslogs: Sensoren fehlen (in byd_hvs deaktiviert?): " + ", ".join(gone) if gone else None), IDS
 
 
@@ -1330,12 +1379,13 @@ def _energy(energy):
 
 
 def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, catchup=9, allow_today=False, energy=None,
-        logs=None, logs_live=None, logs_budget=None):
+        logs=None, logs_live=None, logs_budget=None, stand=None):
     """Ein Lauf: die letzten `catchup` vollständigen Tage ohne HA-Daten nachholen (oder genau `day`), Kennzahlen
     älterer Tage nachrechnen, index.json schreiben. allow_today: den laufenden Tag zulassen (nur für Testordner).
     energy: (geladen, entladen) – Akku-Energiezähler des Wechselrichters für die Energie-Kennzahlen (ab 1.5.0).
     logs: Ordner für die Tageslogs im Format des BYD-Loggers (ab 1.6.0) – dieselben Tage zusätzlich als Dateien mit
     jeder Abfrage; logs_live: Zustände aus HA als Startwerte (siehe logs_load), logs_budget: Sekunden (Skript).
+    stand: Zustände aus HA, um fehlende Sensoren von ruhenden zu unterscheiden (siehe ohne_werte, ab 1.10.0).
     Ergebnis: {"done": ["JJJJ-MM-TT (n Schritte, src)", …], "filled": n, "skipped": bool, "text": "archiviert: …"},
     mit logs zusätzlich "logs": ["JJJJ-MM-TT (n Zeilen)", …]; "warn", wenn etwas nicht ging, das Archiv aber steht.
     Fehler (Datenbank nicht lesbar, keine Modul-Sensoren …) als SystemExit mit dem Grund."""
@@ -1346,7 +1396,7 @@ def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, cat
     if not lock:
         return {"done": [], "filled": 0, "skipped": True, "text": "übersprungen – das Archiv wird gerade geschrieben"}
     try:
-        return _run(out, db, prefix, day, catchup, allow_today, energy, logs, logs_live, logs_budget)
+        return _run(out, db, prefix, day, catchup, allow_today, energy, logs, logs_live, logs_budget, stand)
     finally:
         try:
             os.remove(lock)
@@ -1354,20 +1404,36 @@ def run(out=DEFAULT_OUT, db=DEFAULT_DB, prefix="byd", tzname=None, day=None, cat
             pass
 
 
-def _run(out, db, prefix, day, catchup, allow_today, energy=None, logs=None, logs_live=None, logs_budget=None):
-    idx_path = os.path.join(out, "index.json")
+def _index(out, ab=None):
+    """index.json als {Tag: Eintrag}. Nur ein neues Archiv beginnt ohne Index. Ist die Datei da, aber nicht lesbar, oder fehlt sie,
+    obwohl es Tagesdateien von vor dem Tag `ab` gibt, bricht der Lauf ab (ab 1.10.0): Vorher begann er mit einem leeren Index und
+    schrieb ihn über den alten. „Tag abspielen“ und „Verlauf & Bericht“ kannten danach nur noch die letzten Tage."""
+    hilfe = (f"Nichts wurde überschrieben, die Tagesdateien in {out} sind noch da. Bitte index.json aus einer Sicherung zurückholen "
+             "(neu anfangen: den ganzen Inhalt des Ordners wegräumen)")
     try:
-        idx = {e["day"]: e for e in json.load(open(idx_path))}
-    except (OSError, ValueError):
-        idx = {}
+        with open(os.path.join(out, "index.json")) as fh:
+            return {e["day"]: e for e in json.load(fh)}
+    except FileNotFoundError:
+        alt = [f for f in os.listdir(out) if re.fullmatch(r"\d{8}\.json", f) and f[:8] < ab.strftime("%Y%m%d")] if ab else []
+        if alt:
+            raise SystemExit(f"Im Tagesarchiv fehlt index.json, aber {len(alt)} ältere Tagesdateien sind da. {hilfe}") from None
+        return {}
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        raise SystemExit(f"index.json im Tagesarchiv ist nicht lesbar ({type(err).__name__}). {hilfe}") from err
+
+
+def _run(out, db, prefix, day, catchup, allow_today, energy=None, logs=None, logs_live=None, logs_budget=None, stand=None):
+    idx_path = os.path.join(out, "index.json")
     today = datetime.now(TZ).date() if TZ else date.today()
+    idx = _index(out, today - timedelta(days=max(catchup, 9)))
     if day:
         days = [date.fromisoformat(day)]
         if days[0] >= today and not allow_today:
             sys.exit("Heute ist noch nicht vollständig – nur mit --out in einen Testordner")
     else:
         days = [today - timedelta(days=i) for i in range(catchup, 0, -1)]
-        days = [d for d in days if "ha" not in str(idx.get(d.isoformat(), {}).get("src", ""))]
+        # fertige Tage nicht noch einmal – außer es fehlte etwas, und jetzt ist es da (Sensor wieder aktiviert oder gefunden)
+        days = [d for d in days if "ha" not in str((e := idx.get(d.isoformat(), {})).get("src", "")) or _luecke(e)]
     ch = ek = warn = None
     if energy:  # Zählerwerte für alle Tage im Archiv und die neuen (eine Abfrage je Zähler)
         con = connect(db)
@@ -1388,17 +1454,30 @@ def _run(out, db, prefix, day, catchup, allow_today, energy=None, logs=None, log
         layout = discover(con, prefix)
         if not layout:
             sys.exit(f"Keine Modul-Sensoren sensor.{prefix}_tower_<t>_module_<m> in der Datenbank – byd_hvs mit „Zelldaten pro Modul aggregieren“ einrichten.")
-        done = []
+        done, gemerkt, weg = [], False, []
         for d in days:
-            r = build(con, d, layout_tag(con, layout, *day_bounds(d)), prefix)
+            a, b = day_bounds(d)
+            e, key = idx.get(d.isoformat()) or {}, d.isoformat()
+            fehlt = ohne_werte(con, prefix, a, b, stand)
+            neuester = d == (date.fromisoformat(day) if day else today - timedelta(days=1))
+            if not day and "ha" in str(e.get("src", "")) and not any(_lesbar(con, f"sensor.{prefix}_{n}", a, b) for n in _luecke(e)):
+                if fehlt and e.get("fehlt") != fehlt:  # noch immer nichts da; Eintrag einer älteren Fassung berichtigen
+                    _merken(e, fehlt)
+                    gemerkt = True
+                weg = fehlt if neuester else weg
+                continue
+            r = build(con, d, layout_tag(con, layout, a, b), prefix)
             if not r:
                 continue
             n, src = write_day(out, d, *r, idx, ch=ch, ek=ek)
-            done.append(f"{d.isoformat()} ({n} Schritte, {src})")
+            if fehlt:
+                _merken(idx[key], fehlt)
+            weg = fehlt if neuester else weg  # gemeldet wird nur der letzte Tag: An älteren lässt sich nichts mehr ändern
+            done.append(f"{key} ({n} Schritte, {src}{', ohne ' + ' und '.join(WORT[x] for x in fehlt) if fehlt else ''})")
     finally:
         con.close()
     paired = capacity_pairs(idx)
-    if done or filled or paired:
+    if done or filled or paired or gemerkt:
         tmp = idx_path + ".tmp"
         with open(tmp, "w") as fh:
             json.dump(sorted(idx.values(), key=lambda e: e["day"]), fh, separators=(",", ":"))
@@ -1407,6 +1486,10 @@ def _run(out, db, prefix, day, catchup, allow_today, energy=None, logs=None, log
     if energy:
         wr = [e for e in idx.values() if e.get("es") == "wr"]
         text += f"; Energie vom Zähler an {len(wr)} von {len(idx)} Tagen"
+    if weg:
+        text_weg = (f"{' und '.join(WORT[x] for x in weg)} {'fehlen' if len(weg) > 1 else 'fehlt'} im Tagesarchiv: keine Werte von "
+                    f"{' und '.join(f'sensor.{prefix}_{x}' for x in weg)} (in byd_hvs deaktiviert oder umbenannt?)")
+        warn = "; ".join(x for x in (warn, text_weg) if x)
     res = {"done": done, "filled": filled, "skipped": False, "text": text}
     if logs:  # erst jetzt: Das Archiv ist geschrieben und hängt nicht an den Tageslogs
         ldays = [date.fromisoformat(day)] if day else [today - timedelta(days=i) for i in range(catchup, 0, -1)]
@@ -1428,10 +1511,7 @@ def energy_check(out=DEFAULT_OUT, db=DEFAULT_DB, energy=None, tzname=None, days=
     if not energy:
         sys.exit("Akku-Zähler: zwei Sensoren angeben (geladen und entladen).")
     _set_tz(tzname, db)
-    try:
-        idx = {e["day"]: e for e in json.load(open(os.path.join(out, "index.json")))}
-    except (OSError, ValueError):
-        idx = {}
+    idx = _index(out)
     sel = [d for d in sorted(idx) if os.path.exists(os.path.join(out, d.replace("-", "") + ".json"))][-days:]
     res = {"in": None, "out": None, "falsch": [None, None], "tage": 0, "ok": True}
     if not sel:
